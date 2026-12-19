@@ -87,10 +87,14 @@ public sealed class AcpSubprocessTransport : IAcpTransport, IProcessWatcher, IAb
                 proxy.Start();
                 proxyBaseUrl = proxy.BaseUrl;
 
-                var ownsDir = string.IsNullOrWhiteSpace(proxyOptions.IsolatedGeminiDir);
-                isolatedGeminiDir = ownsDir
-                    ? Path.Combine(Path.GetTempPath(), $"acp-openai-{Guid.NewGuid():N}")
-                    : proxyOptions.IsolatedGeminiDir!;
+                var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                var defaultGeminiDir = !string.IsNullOrWhiteSpace(userProfile)
+                    ? Path.Combine(userProfile, ".gemini")
+                    : null;
+                var ownsDir = string.IsNullOrWhiteSpace(proxyOptions.IsolatedGeminiDir) && defaultGeminiDir is null;
+                isolatedGeminiDir = !string.IsNullOrWhiteSpace(proxyOptions.IsolatedGeminiDir)
+                    ? proxyOptions.IsolatedGeminiDir!
+                    : defaultGeminiDir ?? Path.Combine(Path.GetTempPath(), $"acp-openai-{Guid.NewGuid():N}");
                 appDataDirName = proxyOptions.AppDataDirName;
 
                 PrepareIsolatedGeminiSettings(isolatedGeminiDir, appDataDirName);

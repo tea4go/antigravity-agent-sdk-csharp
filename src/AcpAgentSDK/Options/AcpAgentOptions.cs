@@ -178,7 +178,10 @@ public sealed class OpenAiProxyOptions
     /// </summary>
     public string? ChildHttpProxy { get; init; }
 
-    /// <summary>可选：隔离的 <c>--gemini-dir</c> 根目录；为空时在系统临时目录自动创建并在关闭时清理。</summary>
+    /// <summary>
+    /// 可选：隔离的 <c>--gemini-dir</c> 根目录；为空时默认使用持久目录 <c>~/.gemini</c>
+    /// （配合 <see cref="AppDataDirName"/> 落盘在 <c>~/.gemini/antigravity-cli-proxy</c>，不改动 <c>antigravity-cli</c> 登录态，且保留历史会话）。
+    /// </summary>
     public string? IsolatedGeminiDir { get; init; }
 
     /// <summary>传递给 <c>--app-data-dir</c> 的相对目录名（<c>agy</c> 要求不得为绝对路径）；默认 <c>antigravity-cli-proxy</c>。</summary>
