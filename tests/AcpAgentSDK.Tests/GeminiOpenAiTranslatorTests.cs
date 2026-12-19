@@ -306,4 +306,16 @@ public sealed class GeminiOpenAiTranslatorTests
         var actDir = () => absoluteAppData.Validate();
         actDir.Should().Throw<ArgumentException>();
     }
+
+    [Theory]
+    [InlineData("https://gz.nbotu.com", "https://gz.nbotu.com/v1/chat/completions")]
+    [InlineData("https://gz.nbotu.com/", "https://gz.nbotu.com/v1/chat/completions")]
+    [InlineData("https://gz.nbotu.com/v1", "https://gz.nbotu.com/v1/chat/completions")]
+    [InlineData("https://api.deepseek.com/anthropic", "https://api.deepseek.com/v1/chat/completions")]
+    [InlineData("https://api.deepseek.com/anthropic/", "https://api.deepseek.com/v1/chat/completions")]
+    [InlineData("https://gz.nbotu.com/v1/chat/completions", "https://gz.nbotu.com/v1/chat/completions")]
+    public void ResolveChatCompletionsUrl_ShouldNormalizeAnthropicAndV1Suffixes(string input, string expected)
+    {
+        GeminiOpenAiTranslator.ResolveChatCompletionsUrl(input).Should().Be(expected);
+    }
 }

@@ -213,13 +213,18 @@ internal static class GeminiOpenAiTranslator
         path.Contains(":streamGenerateContent", StringComparison.OrdinalIgnoreCase)
         || query.Contains("alt=sse", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>规范化上游 OpenAI Chat Completions 完整 URL。</summary>
+    /// <summary>规范化上游 OpenAI Chat Completions 完整 URL（兼容带末尾 /anthropic 或 /v1 的根地址）。</summary>
     public static string ResolveChatCompletionsUrl(string baseUrl)
     {
         var trimmed = baseUrl.Trim().TrimEnd('/');
         if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
         {
             return trimmed;
+        }
+
+        if (trimmed.EndsWith("/anthropic", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^"/anthropic".Length].TrimEnd('/');
         }
 
         if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
