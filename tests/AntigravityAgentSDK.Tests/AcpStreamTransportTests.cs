@@ -471,6 +471,50 @@ public sealed class AcpStreamTransportTests
             },
         }.ToJsonString());
 
+    [Fact]
+    public async Task ControlRequestTimeout_ShouldThrowConnectionException_WithMethodAndDiagnostics()
+    {
+        var clientToServer = new InMemoryLinePipe();
+        var serverToClient = new InMemoryLinePipe();
+
+        var options = new AntigravityAgentOptions
+        {
+            ControlRequestTimeout = TimeSpan.FromMilliseconds(150),
+        };
+
+        var transport = new AcpStreamTransport(
+            serverToClient.Reader,
+            clientToServer.Writer,
+            options,
+            diagnosticsProvider: () => "Stderr: dial tcp i/o timeout");
+        await using var client = new AntigravityAgentClient(transport, options);
+
+        // 模拟 initialize 正常返回，但 session/new 一直卡住不响应
+        var serverTask = Task.Run(async () =>
+        {
+            while (await clientToServer.Reader.ReadLineAsync() is { } line)
+            {
+                var req = JsonNode.Parse(line)!.AsObject();
+                if (req["method"]?.GetValue<string>() == AcpAgentMethods.Initialize)
+                {
+                    await WriteResultAsync(serverToClient.Writer, req["id"]!.DeepClone(), new JsonObject
+                    {
+                        ["protocolVersion"] = 1,
+                    });
+                }
+            }
+        });
+
+        var act = () => client.ConnectAsync();
+        var ex = await act.Should().ThrowAsync<ConnectionException>();
+        ex.Which.Message.Should().Contain(AcpAgentMethods.SessionNew);
+        ex.Which.Message.Should().Contain("timed out");
+        ex.Which.Message.Should().Contain("dial tcp i/o timeout");
+
+        clientToServer.Complete();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
     private sealed class FakeTerminalHandler : IAcpTerminalHandler
     {
         public Task<AcpCreateTerminalResponse> CreateTerminalAsync(AcpCreateTerminalRequest request, CancellationToken cancellationToken = default) =>

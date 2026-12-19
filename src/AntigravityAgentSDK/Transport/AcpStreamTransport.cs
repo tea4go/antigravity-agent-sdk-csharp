@@ -115,11 +115,11 @@ public sealed class AcpStreamTransport : IAntigravityTransport
         {
             // 1. ACP initialize 握手
             var initRequest = BuildInitializeRequest();
-            using var initCts = CreateControlCts(cancellationToken);
-            var initResponse = await endpoint.SendRequestAsync<AcpInitializeRequest, AcpInitializeResponse>(
+            var initResponse = await SendControlRequestAsync<AcpInitializeRequest, AcpInitializeResponse>(
+                endpoint,
                 AcpAgentMethods.Initialize,
                 initRequest,
-                initCts.Token).ConfigureAwait(false)
+                cancellationToken).ConfigureAwait(false)
                 ?? new AcpInitializeResponse { ProtocolVersion = _options.ProtocolVersion };
 
             lock (_stateGate)
@@ -282,7 +282,6 @@ public sealed class AcpStreamTransport : IAntigravityTransport
         CancellationToken cancellationToken = default)
     {
         var (endpoint, _, _) = GetLiveEndpoint();
-        using var cts = CreateControlCts(cancellationToken);
 
         var request = new AcpListSessionsRequest
         {
@@ -290,10 +289,11 @@ public sealed class AcpStreamTransport : IAntigravityTransport
             Cursor = string.IsNullOrWhiteSpace(options?.Cursor) ? null : options.Cursor,
         };
 
-        var response = await endpoint.SendRequestAsync<AcpListSessionsRequest, AcpListSessionsResponse>(
+        var response = await SendControlRequestAsync<AcpListSessionsRequest, AcpListSessionsResponse>(
+            endpoint,
             AcpAgentMethods.SessionList,
             request,
-            cts.Token).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
 
         if (response is null || response.Sessions.Length == 0)
         {
@@ -333,8 +333,8 @@ public sealed class AcpStreamTransport : IAntigravityTransport
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         var (endpoint, _, _) = GetLiveEndpoint();
 
-        using var cts = CreateControlCts(cancellationToken);
-        var response = await endpoint.SendRequestAsync<AcpLoadSessionRequest, AcpLoadSessionResponse>(
+        var response = await SendControlRequestAsync<AcpLoadSessionRequest, AcpLoadSessionResponse>(
+            endpoint,
             AcpAgentMethods.SessionLoad,
             new AcpLoadSessionRequest
             {
@@ -342,7 +342,7 @@ public sealed class AcpStreamTransport : IAntigravityTransport
                 Cwd = ResolveCwd(_options.Cwd),
                 McpServers = BuildMcpServersJson(),
             },
-            cts.Token).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
 
         var snapshot = ToSessionSnapshot(sessionId, response?.Models, response?.Modes, response?.Meta);
         ApplySnapshot(snapshot);
@@ -352,16 +352,16 @@ public sealed class AcpStreamTransport : IAntigravityTransport
     public async Task<SessionSnapshot> NewSessionAsync(string? cwd = null, CancellationToken cancellationToken = default)
     {
         var (endpoint, _, _) = GetLiveEndpoint();
-        using var cts = CreateControlCts(cancellationToken);
 
-        var response = await endpoint.SendRequestAsync<AcpNewSessionRequest, AcpNewSessionResponse>(
+        var response = await SendControlRequestAsync<AcpNewSessionRequest, AcpNewSessionResponse>(
+            endpoint,
             AcpAgentMethods.SessionNew,
             new AcpNewSessionRequest
             {
                 Cwd = ResolveCwd(cwd ?? _options.Cwd),
                 McpServers = BuildMcpServersJson(),
             },
-            cts.Token).ConfigureAwait(false)
+            cancellationToken).ConfigureAwait(false)
             ?? throw new ProtocolException("Agent returned null response for session/new.", AcpErrorCodes.InternalError);
 
         var snapshot = ToSessionSnapshot(response.SessionId, response.Models, response.Modes, response.Meta);
@@ -915,13 +915,13 @@ public sealed class AcpStreamTransport : IAntigravityTransport
         AcpJsonRpcEndpoint endpoint,
         CancellationToken cancellationToken)
     {
-        using var cts = CreateControlCts(cancellationToken);
         var cwd = ResolveCwd(_options.Cwd);
         var mcpServers = BuildMcpServersJson();
 
         if (!string.IsNullOrWhiteSpace(_options.Resume))
         {
-            var loadResp = await endpoint.SendRequestAsync<AcpLoadSessionRequest, AcpLoadSessionResponse>(
+            var loadResp = await SendControlRequestAsync<AcpLoadSessionRequest, AcpLoadSessionResponse>(
+                endpoint,
                 AcpAgentMethods.SessionLoad,
                 new AcpLoadSessionRequest
                 {
@@ -929,19 +929,20 @@ public sealed class AcpStreamTransport : IAntigravityTransport
                     Cwd = cwd,
                     McpServers = mcpServers,
                 },
-                cts.Token).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
 
             return ToSessionSnapshot(_options.Resume!, loadResp?.Models, loadResp?.Modes, loadResp?.Meta);
         }
 
-        var newResp = await endpoint.SendRequestAsync<AcpNewSessionRequest, AcpNewSessionResponse>(
+        var newResp = await SendControlRequestAsync<AcpNewSessionRequest, AcpNewSessionResponse>(
+            endpoint,
             AcpAgentMethods.SessionNew,
             new AcpNewSessionRequest
             {
                 Cwd = cwd,
                 McpServers = mcpServers,
             },
-            cts.Token).ConfigureAwait(false)
+            cancellationToken).ConfigureAwait(false)
             ?? throw new ProtocolException("Agent returned null response for session/new.", AcpErrorCodes.InternalError);
 
         return ToSessionSnapshot(newResp.SessionId, newResp.Models, newResp.Modes, newResp.Meta);
@@ -952,11 +953,11 @@ public sealed class AcpStreamTransport : IAntigravityTransport
         string methodId,
         CancellationToken cancellationToken)
     {
-        using var cts = CreateControlCts(cancellationToken);
-        await endpoint.SendRequestAsync<AcpAuthenticateRequest, AcpAuthenticateResponse>(
+        await SendControlRequestAsync<AcpAuthenticateRequest, AcpAuthenticateResponse>(
+            endpoint,
             AcpAgentMethods.Authenticate,
             new AcpAuthenticateRequest { MethodId = methodId },
-            cts.Token).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async Task SetModelInternalAsync(
@@ -965,15 +966,15 @@ public sealed class AcpStreamTransport : IAntigravityTransport
         string modelId,
         CancellationToken cancellationToken)
     {
-        using var cts = CreateControlCts(cancellationToken);
-        await endpoint.SendRequestAsync(
+        await SendControlRequestAsync(
+            endpoint,
             AcpAgentMethods.SessionSetModel,
             AcpJson.SerializeToNode(new AcpSetSessionModelRequest
             {
                 SessionId = sessionId,
                 ModelId = modelId,
             }),
-            cts.Token).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
 
         lock (_stateGate)
         {
@@ -987,15 +988,15 @@ public sealed class AcpStreamTransport : IAntigravityTransport
         string modeId,
         CancellationToken cancellationToken)
     {
-        using var cts = CreateControlCts(cancellationToken);
-        await endpoint.SendRequestAsync(
+        await SendControlRequestAsync(
+            endpoint,
             AcpAgentMethods.SessionSetMode,
             AcpJson.SerializeToNode(new AcpSetSessionModeRequest
             {
                 SessionId = sessionId,
                 ModeId = modeId,
             }),
-            cts.Token).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
 
         lock (_stateGate)
         {
@@ -1171,6 +1172,52 @@ public sealed class AcpStreamTransport : IAntigravityTransport
 
             return (_endpoint, _messages, _errors);
         }
+    }
+
+    private async Task<TResponse?> SendControlRequestAsync<TRequest, TResponse>(
+        AcpJsonRpcEndpoint endpoint,
+        string method,
+        TRequest request,
+        CancellationToken callerToken)
+    {
+        using var cts = CreateControlCts(callerToken);
+        try
+        {
+            return await endpoint.SendRequestAsync<TRequest, TResponse>(method, request, cts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!callerToken.IsCancellationRequested && cts.IsCancellationRequested)
+        {
+            throw CreateControlTimeoutException(method, ex);
+        }
+    }
+
+    private async Task<JsonNode?> SendControlRequestAsync(
+        AcpJsonRpcEndpoint endpoint,
+        string method,
+        JsonNode? parameters,
+        CancellationToken callerToken)
+    {
+        using var cts = CreateControlCts(callerToken);
+        try
+        {
+            return await endpoint.SendRequestAsync(method, parameters, cts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!callerToken.IsCancellationRequested && cts.IsCancellationRequested)
+        {
+            throw CreateControlTimeoutException(method, ex);
+        }
+    }
+
+    private ConnectionException CreateControlTimeoutException(string method, Exception inner)
+    {
+        var seconds = Math.Max(1, (int)Math.Ceiling(_options.ControlRequestTimeout.TotalSeconds));
+        var diag = _diagnosticsProvider?.Invoke();
+        var message = string.IsNullOrWhiteSpace(diag)
+            ? $"ACP control request '{method}' timed out after {seconds}s."
+            : $"ACP control request '{method}' timed out after {seconds}s. {diag}";
+        return new ConnectionException(message, inner);
     }
 
     private CancellationTokenSource CreateControlCts(CancellationToken callerToken)
