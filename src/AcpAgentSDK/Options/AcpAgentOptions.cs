@@ -93,6 +93,12 @@ public sealed class AcpAgentOptions
     /// <summary>子进程启动前回调完整命令行参数（首项为可执行文件路径），便于日志记录。</summary>
     public Action<IReadOnlyList<string>>? CommandLineCallback { get; init; }
 
+    /// <summary>
+    /// 可选：启用内置 Gemini↔OpenAI 本地转发代理（仅监听 127.0.0.1）。
+    /// 非空且包含 BaseUrl 与 ApiKey 时生效；通过隔离 <c>--gemini-dir</c> 让 <c>agy acp</c> 经本地代理调用 OpenAI Chat Completions 兼容上游。
+    /// </summary>
+    public OpenAiProxyOptions? OpenAiProxy { get; init; }
+
     /// <summary>校验配置合法性。</summary>
     public void Validate()
     {
@@ -118,6 +124,8 @@ public sealed class AcpAgentOptions
                 throw new ArgumentException("Every MCP server config must have a non-empty Name.", nameof(McpServers));
             }
         }
+
+        OpenAiProxy?.Validate();
     }
 
     /// <summary>浅拷贝并复制可变集合，避免调用方在连接后修改影响运行态。</summary>
@@ -148,5 +156,90 @@ public sealed class AcpAgentOptions
         DebugWriter = DebugWriter,
         StderrCallback = StderrCallback,
         CommandLineCallback = CommandLineCallback,
+        OpenAiProxy = OpenAiProxy?.Clone(),
+    };
+}
+
+/// <summary>内置 Gemini↔OpenAI 本地转发代理配置（用于通过 <c>agy acp</c> 接入 OpenAI Chat Completions 兼容第三方模型）。</summary>
+public sealed class OpenAiProxyOptions
+{
+    /// <summary>OpenAI Chat Completions 兼容上游根地址（例如 <c>https://gz.nbotu.com</c>）。</summary>
+    public string BaseUrl { get; init; } = "";
+
+    /// <summary>上游 API Key（注入 <c>Authorization: Bearer</c> 请求头）。</summary>
+    public string ApiKey { get; init; } = "";
+
+    /// <summary>上游目标模型 ID（如 <c>deepseek-v4-flash</c>）；为空时沿用请求路径中的模型名。</summary>
+    public string? Model { get; init; }
+
+    /// <summary>
+    /// 可选：注入给 ACP 子进程的 HTTP/HTTPS 代理地址（用于 <c>agy</c> 访问 Google 域名）；
+    /// 未填时自动回退到环境变量或系统代理。本地转发代理请求 OpenAI 上游时始终直连（不走该代理）。
+    /// </summary>
+    public string? ChildHttpProxy { get; init; }
+
+    /// <summary>可选：隔离的 <c>--gemini-dir</c> 根目录；为空时在系统临时目录自动创建并在关闭时清理。</summary>
+    public string? IsolatedGeminiDir { get; init; }
+
+    /// <summary>传递给 <c>--app-data-dir</c> 的相对目录名（<c>agy</c> 要求不得为绝对路径）；默认 <c>antigravity-cli-proxy</c>。</summary>
+    public string AppDataDirName { get; init; } = "antigravity-cli-proxy";
+
+    /// <summary>本地代理请求上游 OpenAI 接口的超时时间；默认 10 分钟。</summary>
+    public TimeSpan UpstreamTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>是否已满足启用条件（BaseUrl 与 ApiKey 均非空）。</summary>
+    public bool IsEnabled => !string.IsNullOrWhiteSpace(BaseUrl) && !string.IsNullOrWhiteSpace(ApiKey);
+
+    public void Validate()
+    {
+        var hasBaseUrl = !string.IsNullOrWhiteSpace(BaseUrl);
+        var hasApiKey = !string.IsNullOrWhiteSpace(ApiKey);
+        if (!hasBaseUrl && !hasApiKey)
+        {
+            return;
+        }
+
+        if (!hasBaseUrl)
+        {
+            throw new ArgumentException("OpenAiProxy.BaseUrl cannot be empty when ApiKey is set.", nameof(BaseUrl));
+        }
+
+        if (!hasApiKey)
+        {
+            throw new ArgumentException("OpenAiProxy.ApiKey cannot be empty when BaseUrl is set.", nameof(ApiKey));
+        }
+
+        if (!Uri.TryCreate(BaseUrl.Trim(), UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new ArgumentException($"OpenAiProxy.BaseUrl must be an absolute HTTP/HTTPS URI: '{BaseUrl}'.", nameof(BaseUrl));
+        }
+
+        if (string.IsNullOrWhiteSpace(AppDataDirName)
+            || Path.IsPathRooted(AppDataDirName)
+            || AppDataDirName.Contains('/')
+            || AppDataDirName.Contains('\\')
+            || AppDataDirName.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"OpenAiProxy.AppDataDirName must be a single relative directory name: '{AppDataDirName}'.",
+                nameof(AppDataDirName));
+        }
+
+        if (UpstreamTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(UpstreamTimeout), "OpenAiProxy.UpstreamTimeout must be positive.");
+        }
+    }
+
+    public OpenAiProxyOptions Clone() => new()
+    {
+        BaseUrl = BaseUrl,
+        ApiKey = ApiKey,
+        Model = Model,
+        ChildHttpProxy = ChildHttpProxy,
+        IsolatedGeminiDir = IsolatedGeminiDir,
+        AppDataDirName = AppDataDirName,
+        UpstreamTimeout = UpstreamTimeout,
     };
 }
