@@ -249,22 +249,22 @@ public sealed class AcpSubprocessTransport : IAcpTransport, IProcessWatcher, IAb
             _exitWatchTask = null;
         }
 
+        if (streamTransport is not null)
+        {
+            await streamTransport.CloseAsync().ConfigureAwait(false);
+        }
+
         if (process is not null)
         {
             try
             {
-                // 先关闭 stdin 通知 agy acp 优雅退出。
+                // 关闭 stdin 通知 ACP 子进程优雅退出。
                 process.StandardInput.Close();
             }
             catch
             {
                 // 忽略已关闭的管道。
             }
-        }
-
-        if (streamTransport is not null)
-        {
-            await streamTransport.CloseAsync().ConfigureAwait(false);
         }
 
         if (process is not null)

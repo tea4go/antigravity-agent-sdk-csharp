@@ -84,6 +84,9 @@ public sealed record AcpSessionCapabilities
 
     [JsonPropertyName("resume")]
     public JsonObject? Resume { get; init; }
+
+    [JsonPropertyName("close")]
+    public JsonObject? Close { get; init; }
 }
 
 public sealed record AcpAgentCapabilities
@@ -250,6 +253,9 @@ public sealed record AcpNewSessionResponse
     [JsonPropertyName("modes")]
     public AcpSessionModeState? Modes { get; init; }
 
+    [JsonPropertyName("configOptions")]
+    public JsonArray? ConfigOptions { get; init; }
+
     [JsonPropertyName("_meta")]
     public JsonObject? Meta { get; init; }
 }
@@ -276,6 +282,9 @@ public sealed record AcpLoadSessionResponse
 
     [JsonPropertyName("modes")]
     public AcpSessionModeState? Modes { get; init; }
+
+    [JsonPropertyName("configOptions")]
+    public JsonArray? ConfigOptions { get; init; }
 
     [JsonPropertyName("_meta")]
     public JsonObject? Meta { get; init; }
@@ -376,6 +385,30 @@ public sealed record AcpSetSessionModelRequest
 
     [JsonPropertyName("modelId")]
     public required string ModelId { get; init; }
+
+    [JsonPropertyName("_meta")]
+    public JsonObject? Meta { get; init; }
+}
+
+public sealed record AcpSetConfigOptionRequest
+{
+    [JsonPropertyName("sessionId")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("configId")]
+    public required string ConfigId { get; init; }
+
+    [JsonPropertyName("value")]
+    public required string Value { get; init; }
+
+    [JsonPropertyName("_meta")]
+    public JsonObject? Meta { get; init; }
+}
+
+public sealed record AcpCloseSessionRequest
+{
+    [JsonPropertyName("sessionId")]
+    public required string SessionId { get; init; }
 
     [JsonPropertyName("_meta")]
     public JsonObject? Meta { get; init; }

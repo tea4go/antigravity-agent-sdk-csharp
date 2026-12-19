@@ -8,11 +8,25 @@ internal static class AcpCliDiscovery
 
     internal static string FindCli(string? explicitPath = null)
     {
+        var isWindows = OperatingSystem.IsWindows();
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
-            if (File.Exists(explicitPath))
+            var trimmed = explicitPath.Trim().Trim('"');
+            if (File.Exists(trimmed))
             {
-                return explicitPath;
+                return trimmed;
+            }
+
+            // 支持传裸命令名（例如 "dsh"、"agy"），按当前平台可执行后缀从 PATH 搜索。
+            var hasDirectorySeparator = trimmed.IndexOf(Path.DirectorySeparatorChar) >= 0
+                || trimmed.IndexOf(Path.AltDirectorySeparatorChar) >= 0;
+            if (!hasDirectorySeparator && !Path.IsPathRooted(trimmed))
+            {
+                var found = FindInPath(BuildExecutableCandidates(trimmed, isWindows));
+                if (found is not null)
+                {
+                    return found;
+                }
             }
 
             throw new CliNotFoundException(explicitPath, "Specified ACP CLI path does not exist");
@@ -27,32 +41,13 @@ internal static class AcpCliDiscovery
             }
         }
 
-        var isWindows = OperatingSystem.IsWindows();
-        var executableNames = isWindows
-            ? new[] { "agy.exe", "agy.cmd", "agy.bat", "agy" }
-            : new[] { "agy" };
+        var executableNames = BuildExecutableCandidates("agy", isWindows);
 
         // 1. 搜索 PATH
-        var pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (!string.IsNullOrWhiteSpace(pathEnv))
+        var pathHit = FindInPath(executableNames);
+        if (pathHit is not null)
         {
-            foreach (var rawDir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                var dir = rawDir.Trim('"');
-                if (dir.Length == 0)
-                {
-                    continue;
-                }
-
-                foreach (var name in executableNames)
-                {
-                    var candidate = Path.Combine(dir, name);
-                    if (File.Exists(candidate))
-                    {
-                        return candidate;
-                    }
-                }
-            }
+            return pathHit;
         }
 
         // 2. 搜索官方安装器的默认路径
@@ -67,6 +62,50 @@ internal static class AcpCliDiscovery
         throw new CliNotFoundException(
             "",
             "Could not find default ACP CLI ('agy'). Set AcpAgentOptions.CliPath (e.g. 'agy' or 'dsh') or ANTIGRAVITY_CLI_PATH.");
+    }
+
+    private static string[] BuildExecutableCandidates(string commandName, bool isWindows)
+    {
+        if (!isWindows)
+        {
+            return new[] { commandName };
+        }
+
+        if (Path.HasExtension(commandName))
+        {
+            return new[] { commandName };
+        }
+
+        return new[] { commandName + ".exe", commandName + ".cmd", commandName + ".bat", commandName };
+    }
+
+    private static string? FindInPath(IReadOnlyList<string> executableNames)
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathEnv))
+        {
+            return null;
+        }
+
+        foreach (var rawDir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var dir = rawDir.Trim('"');
+            if (dir.Length == 0)
+            {
+                continue;
+            }
+
+            foreach (var name in executableNames)
+            {
+                var candidate = Path.Combine(dir, name);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return null;
     }
 
     internal static IEnumerable<string> GetWellKnownLocations(bool isWindows)

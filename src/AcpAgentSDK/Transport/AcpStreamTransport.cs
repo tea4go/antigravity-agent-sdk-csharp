@@ -32,6 +32,9 @@ public sealed class AcpStreamTransport : IAcpTransport
     private string _sessionId = "";
     private string _currentModel = "";
     private string _currentMode = "";
+    private bool _usesConfigOptionModel;
+    private string _modelConfigId = "model";
+    private IReadOnlyList<ModelInfo> _configOptionModels = Array.Empty<ModelInfo>();
     private Task? _activePromptTask;
     private bool _connected;
     private bool _closed;
@@ -335,7 +338,7 @@ public sealed class AcpStreamTransport : IAcpTransport
 
         var response = await SendControlRequestAsync<AcpLoadSessionRequest, AcpLoadSessionResponse>(
             endpoint,
-            AcpAgentMethods.SessionLoad,
+            ResolveResumeMethod(),
             new AcpLoadSessionRequest
             {
                 SessionId = sessionId,
@@ -344,8 +347,8 @@ public sealed class AcpStreamTransport : IAcpTransport
             },
             cancellationToken).ConfigureAwait(false);
 
-        var snapshot = ToSessionSnapshot(sessionId, response?.Models, response?.Modes, response?.Meta);
-        ApplySnapshot(snapshot);
+        var snapshot = ToSessionSnapshot(sessionId, response?.Models, response?.Modes, response?.ConfigOptions, response?.Meta);
+        ApplySnapshot(snapshot, response?.Models is null && response?.ConfigOptions is not null, response?.ConfigOptions);
         return snapshot;
     }
 
@@ -364,8 +367,8 @@ public sealed class AcpStreamTransport : IAcpTransport
             cancellationToken).ConfigureAwait(false)
             ?? throw new ProtocolException("Agent returned null response for session/new.", AcpErrorCodes.InternalError);
 
-        var snapshot = ToSessionSnapshot(response.SessionId, response.Models, response.Modes, response.Meta);
-        ApplySnapshot(snapshot);
+        var snapshot = ToSessionSnapshot(response.SessionId, response.Models, response.Modes, response.ConfigOptions, response.Meta);
+        ApplySnapshot(snapshot, response.Models is null && response.ConfigOptions is not null, response.ConfigOptions);
         return snapshot;
     }
 
@@ -405,6 +408,8 @@ public sealed class AcpStreamTransport : IAcpTransport
         Channel<AgentMessage>? messages;
         Channel<Exception>? errors;
         Task? activePrompt;
+        string sessionId;
+        bool supportsSessionClose;
 
         lock (_stateGate)
         {
@@ -419,11 +424,29 @@ public sealed class AcpStreamTransport : IAcpTransport
             messages = _messages;
             errors = _errors;
             activePrompt = _activePromptTask;
+            sessionId = _sessionId;
+            supportsSessionClose = _initResponse?.AgentCapabilities?.SessionCapabilities?.Close is not null;
             _endpoint = null;
         }
 
         if (endpoint is not null)
         {
+            if (supportsSessionClose && !string.IsNullOrEmpty(sessionId))
+            {
+                try
+                {
+                    using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await endpoint.SendRequestAsync(
+                        AcpAgentMethods.SessionClose,
+                        AcpJson.SerializeToNode(new AcpCloseSessionRequest { SessionId = sessionId }),
+                        closeCts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // 关闭阶段最佳努力通知 Agent 释放会话，忽略网络或进程已退出异常。
+                }
+            }
+
             await endpoint.DisposeAsync().ConfigureAwait(false);
         }
 
@@ -705,7 +728,7 @@ public sealed class AcpStreamTransport : IAcpTransport
                 _accumulator.AddBlock(new ToolUseBlock
                 {
                     ToolUseId = toolMsg.ToolCallId,
-                    Name = toolMsg.Kind ?? toolMsg.Title ?? "tool",
+                    Name = ResolveDisplayToolName(toolMsg.Kind, toolMsg.Title),
                     Title = toolMsg.Title ?? "",
                     Kind = toolMsg.Kind ?? "",
                     Input = inputObj,
@@ -801,6 +824,24 @@ public sealed class AcpStreamTransport : IAcpTransport
                 break;
             }
 
+            case "config_option_update":
+            {
+                if (update["configOptions"] is JsonArray configOptions)
+                {
+                    UpdateModelConfigCache(configOptions);
+                }
+
+                await messagesWriter.WriteAsync(
+                    new SystemMessage
+                    {
+                        Subtype = "config_option_update",
+                        SessionId = sessionId,
+                        Data = (JsonObject)update.DeepClone(),
+                    },
+                    cancellationToken).ConfigureAwait(false);
+                break;
+            }
+
             default:
             {
                 // 向前兼容：不因未知 sessionUpdate 抛异常，保留原始 JSON 作为 RawMessage 透传。
@@ -825,7 +866,7 @@ public sealed class AcpStreamTransport : IAcpTransport
         var title = AcpUpdateTranslator.GetString(toolCall, "title") ?? "Tool execution";
         var kind = AcpUpdateTranslator.GetString(toolCall, "kind") ?? "";
         var toolCallId = AcpUpdateTranslator.GetString(toolCall, "toolCallId") ?? "";
-        var toolName = string.IsNullOrEmpty(kind) ? title : kind;
+        var toolName = ResolveDisplayToolName(kind, title);
         var input = toolCall["rawInput"] as JsonObject ?? new JsonObject();
 
         var options = request.Options.Select(o => new PermissionOptionInfo
@@ -922,7 +963,7 @@ public sealed class AcpStreamTransport : IAcpTransport
         {
             var loadResp = await SendControlRequestAsync<AcpLoadSessionRequest, AcpLoadSessionResponse>(
                 endpoint,
-                AcpAgentMethods.SessionLoad,
+                ResolveResumeMethod(),
                 new AcpLoadSessionRequest
                 {
                     SessionId = _options.Resume!,
@@ -931,7 +972,9 @@ public sealed class AcpStreamTransport : IAcpTransport
                 },
                 cancellationToken).ConfigureAwait(false);
 
-            return ToSessionSnapshot(_options.Resume!, loadResp?.Models, loadResp?.Modes, loadResp?.Meta);
+            var loadSnapshot = ToSessionSnapshot(_options.Resume!, loadResp?.Models, loadResp?.Modes, loadResp?.ConfigOptions, loadResp?.Meta);
+            ApplySnapshot(loadSnapshot, loadResp?.Models is null && loadResp?.ConfigOptions is not null, loadResp?.ConfigOptions);
+            return loadSnapshot;
         }
 
         var newResp = await SendControlRequestAsync<AcpNewSessionRequest, AcpNewSessionResponse>(
@@ -945,7 +988,23 @@ public sealed class AcpStreamTransport : IAcpTransport
             cancellationToken).ConfigureAwait(false)
             ?? throw new ProtocolException("Agent returned null response for session/new.", AcpErrorCodes.InternalError);
 
-        return ToSessionSnapshot(newResp.SessionId, newResp.Models, newResp.Modes, newResp.Meta);
+        var newSnapshot = ToSessionSnapshot(newResp.SessionId, newResp.Models, newResp.Modes, newResp.ConfigOptions, newResp.Meta);
+        ApplySnapshot(newSnapshot, newResp.Models is null && newResp.ConfigOptions is not null, newResp.ConfigOptions);
+        return newSnapshot;
+    }
+
+    private string ResolveResumeMethod()
+    {
+        lock (_stateGate)
+        {
+            var caps = _initResponse?.AgentCapabilities;
+            if (caps is not null && !caps.LoadSession && caps.SessionCapabilities?.Resume is not null)
+            {
+                return AcpAgentMethods.SessionResume;
+            }
+        }
+
+        return AcpAgentMethods.SessionLoad;
     }
 
     private async Task AuthenticateInternalAsync(
@@ -966,19 +1025,74 @@ public sealed class AcpStreamTransport : IAcpTransport
         string modelId,
         CancellationToken cancellationToken)
     {
-        await SendControlRequestAsync(
+        bool useConfigOption;
+        string configId;
+        string resolvedConfigValue;
+        lock (_stateGate)
+        {
+            useConfigOption = _usesConfigOptionModel;
+            configId = _modelConfigId;
+            resolvedConfigValue = ResolveConfigOptionModelValueLocked(modelId);
+        }
+
+        if (useConfigOption)
+        {
+            await SetModelViaConfigOptionAsync(endpoint, sessionId, configId, resolvedConfigValue, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            await SendControlRequestAsync(
+                endpoint,
+                AcpAgentMethods.SessionSetModel,
+                AcpJson.SerializeToNode(new AcpSetSessionModelRequest
+                {
+                    SessionId = sessionId,
+                    ModelId = modelId,
+                }),
+                cancellationToken).ConfigureAwait(false);
+
+            lock (_stateGate)
+            {
+                _currentModel = modelId;
+            }
+        }
+        catch (ProtocolException ex) when (ex.Code == AcpErrorCodes.MethodNotFound)
+        {
+            await SetModelViaConfigOptionAsync(endpoint, sessionId, configId, resolvedConfigValue, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task SetModelViaConfigOptionAsync(
+        AcpJsonRpcEndpoint endpoint,
+        string sessionId,
+        string configId,
+        string value,
+        CancellationToken cancellationToken)
+    {
+        var result = await SendControlRequestAsync(
             endpoint,
-            AcpAgentMethods.SessionSetModel,
-            AcpJson.SerializeToNode(new AcpSetSessionModelRequest
+            AcpAgentMethods.SessionSetConfigOption,
+            AcpJson.SerializeToNode(new AcpSetConfigOptionRequest
             {
                 SessionId = sessionId,
-                ModelId = modelId,
+                ConfigId = configId,
+                Value = value,
             }),
             cancellationToken).ConfigureAwait(false);
 
+        if (result is JsonObject obj && obj["configOptions"] is JsonArray updatedOptions)
+        {
+            UpdateModelConfigCache(updatedOptions);
+        }
+
         lock (_stateGate)
         {
-            _currentModel = modelId;
+            _usesConfigOptionModel = true;
+            _currentModel = value;
         }
     }
 
@@ -1041,7 +1155,7 @@ public sealed class AcpStreamTransport : IAcpTransport
         return array;
     }
 
-    private void ApplySnapshot(SessionSnapshot snapshot)
+    private void ApplySnapshot(SessionSnapshot snapshot, bool usesConfigOptionModel = false, JsonArray? configOptions = null)
     {
         lock (_stateGate)
         {
@@ -1056,7 +1170,108 @@ public sealed class AcpStreamTransport : IAcpTransport
             {
                 _currentMode = snapshot.CurrentModeId;
             }
+
+            if (usesConfigOptionModel)
+            {
+                _usesConfigOptionModel = true;
+            }
         }
+
+        if (configOptions is not null)
+        {
+            UpdateModelConfigCache(configOptions);
+        }
+    }
+
+    private void UpdateModelConfigCache(JsonArray configOptions)
+    {
+        if (!TryExtractModelConfigOption(configOptions, out var configId, out var currentValue, out var models))
+        {
+            return;
+        }
+
+        lock (_stateGate)
+        {
+            _modelConfigId = configId;
+            _configOptionModels = models;
+            if (!string.IsNullOrEmpty(currentValue))
+            {
+                _currentModel = currentValue;
+            }
+        }
+    }
+
+    private string ResolveConfigOptionModelValueLocked(string requestedModel)
+    {
+        var trimmed = requestedModel.Trim();
+        if (_configOptionModels.Count == 0)
+        {
+            return trimmed;
+        }
+
+        foreach (var item in _configOptionModels)
+        {
+            if (string.Equals(item.ModelId, trimmed, StringComparison.Ordinal))
+            {
+                return item.ModelId;
+            }
+        }
+
+        // 兼容 DSH 等以 JSON 数组字符串 ["provider","model"] 作为不透明选项值的引擎。
+        foreach (var item in _configOptionModels)
+        {
+            if (TryMatchModelOptionValue(item.ModelId, trimmed)
+                || string.Equals(item.Name, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                return item.ModelId;
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static bool TryMatchModelOptionValue(string optionValue, string requestedModel)
+    {
+        if (!optionValue.StartsWith('['))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (JsonNode.Parse(optionValue) is JsonArray arr && arr.Count >= 2)
+            {
+                var modelPart = arr[1]?.GetValue<string>();
+                if (string.Equals(modelPart, requestedModel, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // 忽略非 JSON 数组值。
+        }
+
+        return false;
+    }
+
+    private static string ResolveDisplayToolName(string? kind, string? title)
+    {
+        var trimmedTitle = title?.Trim();
+        var trimmedKind = kind?.Trim();
+        if (!string.IsNullOrEmpty(trimmedKind)
+            && !string.Equals(trimmedKind, "other", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmedKind;
+        }
+
+        if (!string.IsNullOrEmpty(trimmedTitle))
+        {
+            return trimmedTitle;
+        }
+
+        return !string.IsNullOrEmpty(trimmedKind) ? trimmedKind : "tool";
     }
 
     private string CurrentModel
@@ -1147,19 +1362,114 @@ public sealed class AcpStreamTransport : IAcpTransport
         string sessionId,
         AcpSessionModelState? models,
         AcpSessionModeState? modes,
-        JsonObject? meta) => new()
+        JsonArray? configOptions,
+        JsonObject? meta)
+    {
+        string? currentModelId = models?.CurrentModelId;
+        ModelInfo[] availableModels = models?.AvailableModels
+            .Select(m => new ModelInfo { ModelId = m.ModelId, Name = m.Name, Description = m.Description })
+            .ToArray() ?? Array.Empty<ModelInfo>();
+
+        if (models is null
+            && configOptions is not null
+            && TryExtractModelConfigOption(configOptions, out _, out var configCurrent, out var configModels))
+        {
+            currentModelId = configCurrent;
+            availableModels = configModels;
+        }
+
+        return new SessionSnapshot
         {
             SessionId = sessionId,
-            CurrentModelId = models?.CurrentModelId,
-            AvailableModels = models?.AvailableModels
-                .Select(m => new ModelInfo { ModelId = m.ModelId, Name = m.Name, Description = m.Description })
-                .ToArray() ?? Array.Empty<ModelInfo>(),
+            CurrentModelId = currentModelId,
+            AvailableModels = availableModels,
             CurrentModeId = modes?.CurrentModeId,
             AvailableModes = modes?.AvailableModes
                 .Select(m => new ModeInfo { ModeId = m.Id, Name = m.Name, Description = m.Description })
                 .ToArray() ?? Array.Empty<ModeInfo>(),
             RawMeta = meta is null ? null : (JsonObject)meta.DeepClone(),
         };
+    }
+
+    private static bool TryExtractModelConfigOption(
+        JsonArray configOptions,
+        out string configId,
+        out string? currentValue,
+        out ModelInfo[] models)
+    {
+        configId = "model";
+        currentValue = null;
+        models = Array.Empty<ModelInfo>();
+
+        JsonObject? target = null;
+        foreach (var node in configOptions)
+        {
+            if (node is not JsonObject obj)
+            {
+                continue;
+            }
+
+            var id = AcpUpdateTranslator.GetString(obj, "id");
+            var category = AcpUpdateTranslator.GetString(obj, "category");
+            if (string.Equals(category, "model", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(id, "model", StringComparison.OrdinalIgnoreCase))
+            {
+                target = obj;
+                if (!string.IsNullOrEmpty(id))
+                {
+                    configId = id;
+                }
+
+                break;
+            }
+        }
+
+        if (target is null)
+        {
+            return false;
+        }
+
+        currentValue = AcpUpdateTranslator.GetString(target, "currentValue");
+        var list = new List<ModelInfo>();
+        if (target["options"] is JsonArray options)
+        {
+            CollectConfigOptionEntries(options, list);
+        }
+
+        models = list.ToArray();
+        return true;
+    }
+
+    private static void CollectConfigOptionEntries(JsonArray options, List<ModelInfo> target)
+    {
+        foreach (var node in options)
+        {
+            if (node is not JsonObject obj)
+            {
+                continue;
+            }
+
+            // 分组选项（如 DSH 按 provider 分组：{ group, name, options: [...] }）
+            if (obj["options"] is JsonArray nested)
+            {
+                CollectConfigOptionEntries(nested, target);
+                continue;
+            }
+
+            var value = AcpUpdateTranslator.GetString(obj, "value");
+            if (string.IsNullOrEmpty(value))
+            {
+                continue;
+            }
+
+            target.Add(new ModelInfo
+            {
+                ModelId = value,
+                Name = AcpUpdateTranslator.GetString(obj, "name") ?? value,
+                Description = AcpUpdateTranslator.GetString(obj, "description"),
+            });
+        }
+    }
 
     private (AcpJsonRpcEndpoint Endpoint, Channel<AgentMessage> Messages, Channel<Exception> Errors) GetLiveEndpoint()
     {

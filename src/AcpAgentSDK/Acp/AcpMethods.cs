@@ -10,6 +10,7 @@ public static class AcpAgentMethods
     public const string SessionList = "session/list";
     public const string SessionFork = "session/fork";
     public const string SessionResume = "session/resume";
+    public const string SessionClose = "session/close";
     public const string SessionPrompt = "session/prompt";
     public const string SessionCancel = "session/cancel";
     public const string SessionSetMode = "session/set_mode";

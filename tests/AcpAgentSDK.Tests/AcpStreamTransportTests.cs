@@ -515,6 +515,149 @@ public sealed class AcpStreamTransportTests
         await serverTask.WaitAsync(TimeSpan.FromSeconds(3));
     }
 
+    [Fact]
+    public async Task DshStyleAcp_ShouldSupportResume_ConfigOptionModelSwitch_AndSessionClose()
+    {
+        var clientToServer = new InMemoryLinePipe();
+        var serverToClient = new InMemoryLinePipe();
+        var receivedMethods = new List<string>();
+        string? setConfigId = null;
+        string? setConfigValue = null;
+        string? closedSessionId = null;
+
+        var options = new AcpAgentOptions
+        {
+            Resume = "session-dsh-123",
+            Model = "deepseek-v4-pro",
+            Cwd = Directory.GetCurrentDirectory(),
+        };
+
+        var transport = new AcpStreamTransport(serverToClient.Reader, clientToServer.Writer, options);
+        await using var client = new AcpAgentClient(transport, options);
+
+        var serverTask = Task.Run(async () =>
+        {
+            while (await clientToServer.Reader.ReadLineAsync() is { } line)
+            {
+                var req = JsonNode.Parse(line)!.AsObject();
+                var method = req["method"]?.GetValue<string>();
+                if (method is null)
+                {
+                    continue;
+                }
+
+                receivedMethods.Add(method);
+                var id = req["id"]!.DeepClone();
+
+                if (method == AcpAgentMethods.Initialize)
+                {
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject
+                    {
+                        ["protocolVersion"] = 1,
+                        ["agentInfo"] = new JsonObject { ["name"] = "deepseek-harness-acp", ["version"] = "0.0.1" },
+                        ["agentCapabilities"] = new JsonObject
+                        {
+                            ["loadSession"] = false,
+                            ["sessionCapabilities"] = new JsonObject
+                            {
+                                ["list"] = new JsonObject(),
+                                ["resume"] = new JsonObject(),
+                                ["close"] = new JsonObject(),
+                            },
+                        },
+                    });
+                }
+                else if (method == AcpAgentMethods.SessionResume)
+                {
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject
+                    {
+                        ["configOptions"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["id"] = "model",
+                                ["name"] = "Model",
+                                ["category"] = "model",
+                                ["type"] = "select",
+                                ["currentValue"] = "[\"ccd-active\",\"deepseek-flash\"]",
+                                ["options"] = new JsonArray
+                                {
+                                    new JsonObject
+                                    {
+                                        ["group"] = "ccd-active",
+                                        ["name"] = "CCD Active",
+                                        ["options"] = new JsonArray
+                                        {
+                                            new JsonObject { ["value"] = "[\"ccd-active\",\"deepseek-flash\"]", ["name"] = "deepseek-flash" },
+                                            new JsonObject { ["value"] = "[\"ccd-active\",\"deepseek-v4-pro\"]", ["name"] = "deepseek-v4-pro" },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    });
+                }
+                else if (method == AcpAgentMethods.SessionSetConfigOption)
+                {
+                    setConfigId = req["params"]?["configId"]?.GetValue<string>();
+                    setConfigValue = req["params"]?["value"]?.GetValue<string>();
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject());
+                }
+                else if (method == AcpAgentMethods.SessionClose)
+                {
+                    closedSessionId = req["params"]?["sessionId"]?.GetValue<string>();
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject());
+                }
+            }
+        });
+
+        await client.ConnectAsync();
+        client.SessionId.Should().Be("session-dsh-123");
+
+        await client.DisconnectAsync();
+        clientToServer.Complete();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(3));
+
+        receivedMethods.Should().Contain(AcpAgentMethods.SessionResume);
+        receivedMethods.Should().NotContain(AcpAgentMethods.SessionLoad);
+        receivedMethods.Should().Contain(AcpAgentMethods.SessionSetConfigOption);
+        receivedMethods.Should().NotContain(AcpAgentMethods.SessionSetModel);
+        receivedMethods.Should().Contain(AcpAgentMethods.SessionClose);
+        setConfigId.Should().Be("model");
+        setConfigValue.Should().Be("[\"ccd-active\",\"deepseek-v4-pro\"]");
+        closedSessionId.Should().Be("session-dsh-123");
+    }
+
+    [Fact]
+    public void FindCli_ShouldResolveBareCommandNameFromPath()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "acp-cli-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var originalPath = Environment.GetEnvironmentVariable("PATH");
+        try
+        {
+            var fakeName = OperatingSystem.IsWindows() ? "dsh-fake-probe.cmd" : "dsh-fake-probe";
+            var fakePath = Path.Combine(tempDir, fakeName);
+            File.WriteAllText(fakePath, "echo ok");
+
+            Environment.SetEnvironmentVariable("PATH", tempDir + Path.PathSeparator + (originalPath ?? ""));
+            var resolved = AcpAgentSDK.Internal.Cli.AcpCliDiscovery.FindCli("dsh-fake-probe");
+            resolved.Should().Be(fakePath);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", originalPath);
+            try
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+            catch
+            {
+                // 忽略清理异常。
+            }
+        }
+    }
+
     private sealed class FakeTerminalHandler : IAcpTerminalHandler
     {
         public Task<AcpCreateTerminalResponse> CreateTerminalAsync(AcpCreateTerminalRequest request, CancellationToken cancellationToken = default) =>
