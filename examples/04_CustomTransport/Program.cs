@@ -1,10 +1,10 @@
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
-using AntigravityAgentSDK;
+using AcpAgentSDK;
 
-// 演示如何通过自定义 IAntigravityTransport 扩展新协议（例如后续接入 localharness 或远程代理）。
+// 演示如何通过自定义 IAcpTransport 扩展新协议（例如后续接入 localharness 或远程代理）。
 var transport = new DemoEchoTransport();
-await using var client = new AntigravityAgentClient(transport);
+await using var client = new AcpAgentClient(transport);
 
 await client.ConnectAsync();
 Console.WriteLine($"Connected via transport '{transport.TransportType}', SessionId = {client.SessionId}");
@@ -23,7 +23,7 @@ await foreach (var message in client.ReceiveResponse().AsAsyncEnumerable())
     }
 }
 
-sealed class DemoEchoTransport : IAntigravityTransport
+sealed class DemoEchoTransport : IAcpTransport
 {
     private readonly Channel<AgentMessage> _messages = Channel.CreateUnbounded<AgentMessage>();
     private readonly Channel<Exception> _errors = Channel.CreateUnbounded<Exception>();
@@ -70,10 +70,10 @@ sealed class DemoEchoTransport : IAntigravityTransport
 
     public Task SetPermissionModeAsync(string mode, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-    public Task<IReadOnlyList<AntigravitySessionInfo>> ListSessionsAsync(
+    public Task<IReadOnlyList<AcpSessionInfo>> ListSessionsAsync(
         SessionListOptions? options = null,
         CancellationToken cancellationToken = default) =>
-        Task.FromResult<IReadOnlyList<AntigravitySessionInfo>>(Array.Empty<AntigravitySessionInfo>());
+        Task.FromResult<IReadOnlyList<AcpSessionInfo>>(Array.Empty<AcpSessionInfo>());
 
     public Task<SessionSnapshot> LoadSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
         Task.FromResult(new SessionSnapshot { SessionId = sessionId });

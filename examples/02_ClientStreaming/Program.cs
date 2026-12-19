@@ -1,6 +1,6 @@
-using AntigravityAgentSDK;
+using AcpAgentSDK;
 
-var options = new AntigravityAgentOptions
+var options = new AcpAgentOptions
 {
     Cwd = Directory.GetCurrentDirectory(),
     IncludePartialMessages = true,
@@ -17,10 +17,10 @@ var options = new AntigravityAgentOptions
     },
 };
 
-await using var client = new AntigravityAgentClient(options);
+await using var client = new AcpAgentClient(options);
 await client.ConnectAsync();
 
-Console.WriteLine($"已连接 Antigravity CLI，SessionId = {client.SessionId}");
+Console.WriteLine($"已连接 ACP CLI，SessionId = {client.SessionId}");
 Console.WriteLine("输入内容开始对话；支持 /model <id>、/mode <id>、/exit。");
 
 // 消费初始化事件

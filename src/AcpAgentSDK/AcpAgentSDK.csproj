@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>AcpAgentSDK</PackageId>
+    <Version>0.1.0</Version>
+    <Description>ACP Agent SDK for .NET — ACP-first C# client with pluggable IAcpTransport for Antigravity, DeepSeek Harness, and other ACP-compatible agents.</Description>
+    <NeutralLanguage>en</NeutralLanguage>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AcpAgentSDK.Tests" />
+  </ItemGroup>
+
+</Project>

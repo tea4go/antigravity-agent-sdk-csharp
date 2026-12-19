@@ -6,7 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\AntigravityAgentSDK\AntigravityAgentSDK.csproj" />
+    <ProjectReference Include="..\..\src\AcpAgentSDK\AcpAgentSDK.csproj" />
   </ItemGroup>
 
 </Project>

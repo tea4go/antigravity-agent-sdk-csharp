@@ -1,6 +1,6 @@
-using AntigravityAgentSDK;
+using AcpAgentSDK;
 
-var options = new AntigravityAgentOptions
+var options = new AcpAgentOptions
 {
     Cwd = Directory.GetCurrentDirectory(),
     CanUseTool = (toolName, input, context, _) =>
@@ -26,7 +26,7 @@ var options = new AntigravityAgentOptions
     },
 };
 
-await using var client = new AntigravityAgentClient(options);
+await using var client = new AcpAgentClient(options);
 await client.ConnectAsync();
 
 // 列举当前工作目录的历史会话

@@ -1,15 +1,15 @@
-using AntigravityAgentSDK;
+using AcpAgentSDK;
 
 var prompt = args.Length > 0 ? string.Join(' ', args) : "用三句话介绍一下当前工作目录。";
 
-var options = new AntigravityAgentOptions
+var options = new AcpAgentOptions
 {
     Cwd = Directory.GetCurrentDirectory(),
     IncludePartialMessages = true,
     AutoApprovePermissions = false,
 };
 
-var iterator = await AntigravityAgentQuery.QueryAsync(prompt, options);
+var iterator = await AcpAgentQuery.QueryAsync(prompt, options);
 try
 {
     await foreach (var message in iterator.AsAsyncEnumerable())
