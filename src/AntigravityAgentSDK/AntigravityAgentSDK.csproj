@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>AntigravityAgentSDK</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Antigravity Agent SDK for .NET — ACP-first C# client with pluggable IAntigravityTransport.</Description>
+    <NeutralLanguage>en</NeutralLanguage>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AntigravityAgentSDK.Tests" />
+  </ItemGroup>
+
+</Project>
