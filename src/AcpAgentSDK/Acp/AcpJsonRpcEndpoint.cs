@@ -512,9 +512,10 @@ public sealed class AcpJsonRpcEndpoint : IAsyncDisposable
 
     private static ProtocolException CreateProtocolException(JsonRpcError error, JsonNode? requestParams)
     {
+        var message = FormatErrorMessage(error);
         if (error.Code == AcpErrorCodes.AuthenticationRequired)
         {
-            return new AuthenticationRequiredException(error.Message, error.Data);
+            return new AuthenticationRequiredException(message, error.Data);
         }
 
         if (error.Code == AcpErrorCodes.SessionNotFound)
@@ -523,10 +524,52 @@ public sealed class AcpJsonRpcEndpoint : IAsyncDisposable
                 && sv.TryGetValue<string>(out var id)
                 ? id
                 : null;
-            return new SessionNotFoundException(error.Message, sessionId, error.Data);
+            return new SessionNotFoundException(message, sessionId, error.Data);
         }
 
-        return new ProtocolException(error.Message, error.Code, error.Data);
+        return new ProtocolException(message, error.Code, error.Data);
+    }
+
+    private static string FormatErrorMessage(JsonRpcError error)
+    {
+        var baseMessage = string.IsNullOrWhiteSpace(error.Message)
+            ? $"JSON-RPC error ({error.Code})"
+            : error.Message.Trim();
+        var details = ExtractErrorDetails(error.Data);
+        if (string.IsNullOrWhiteSpace(details)
+            || baseMessage.Contains(details, StringComparison.OrdinalIgnoreCase))
+        {
+            return baseMessage;
+        }
+
+        return $"{baseMessage}: {details}";
+    }
+
+    private static string? ExtractErrorDetails(JsonNode? data)
+    {
+        if (data is null)
+        {
+            return null;
+        }
+
+        if (data is JsonValue val && val.TryGetValue<string>(out var text))
+        {
+            return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        }
+
+        if (data is JsonObject obj)
+        {
+            foreach (var key in new[] { "details", "detail", "message", "error", "reason" })
+            {
+                if (obj[key] is JsonValue field && field.TryGetValue<string>(out var fieldText)
+                    && !string.IsNullOrWhiteSpace(fieldText))
+                {
+                    return fieldText.Trim();
+                }
+            }
+        }
+
+        return null;
     }
 
     public async ValueTask DisposeAsync()

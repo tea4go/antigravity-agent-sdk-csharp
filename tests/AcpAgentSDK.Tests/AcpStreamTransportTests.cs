@@ -774,6 +774,79 @@ public sealed class AcpStreamTransportTests
         setConfigValue.Should().Be("glm-5");
     }
 
+    [Fact]
+    public async Task JsonRpcError_ShouldIncludeDataDetailsInProtocolExceptionMessage()
+    {
+        var clientToServer = new InMemoryLinePipe();
+        var serverToClient = new InMemoryLinePipe();
+
+        var options = new AcpAgentOptions
+        {
+            Resume = "session-locked-1",
+            Cwd = Directory.GetCurrentDirectory(),
+        };
+        var transport = new AcpStreamTransport(serverToClient.Reader, clientToServer.Writer, options);
+        await using var client = new AcpAgentClient(transport, options);
+
+        var serverTask = Task.Run(async () =>
+        {
+            while (await clientToServer.Reader.ReadLineAsync() is { } line)
+            {
+                var req = JsonNode.Parse(line)!.AsObject();
+                var method = req["method"]?.GetValue<string>();
+                if (method is null)
+                {
+                    continue;
+                }
+
+                var id = req["id"]!.DeepClone();
+                if (method == AcpAgentMethods.Initialize)
+                {
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject
+                    {
+                        ["protocolVersion"] = 1,
+                        ["agentCapabilities"] = new JsonObject
+                        {
+                            ["sessionCapabilities"] = new JsonObject
+                            {
+                                ["resume"] = new JsonObject(),
+                            },
+                        },
+                    });
+                }
+                else if (method == AcpAgentMethods.SessionResume)
+                {
+                    var errResp = new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = id,
+                        ["error"] = new JsonObject
+                        {
+                            ["code"] = AcpErrorCodes.InternalError,
+                            ["message"] = "Internal error",
+                            ["data"] = new JsonObject
+                            {
+                                ["details"] = "session \"session-locked-1\" is already owned by an active write handle",
+                            },
+                        },
+                    };
+                    await serverToClient.Writer.WriteLineAsync(errResp.ToJsonString());
+                    await serverToClient.Writer.FlushAsync();
+                    break;
+                }
+            }
+        });
+
+        var act = () => client.ConnectAsync();
+        var ex = (await act.Should().ThrowAsync<ProtocolException>()).Which;
+        ex.Code.Should().Be(AcpErrorCodes.InternalError);
+        ex.Message.Should().Contain("Internal error");
+        ex.Message.Should().Contain("already owned by an active write handle");
+
+        clientToServer.Complete();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
     private sealed class FakeTerminalHandler : IAcpTerminalHandler
     {
         public Task<AcpCreateTerminalResponse> CreateTerminalAsync(AcpCreateTerminalRequest request, CancellationToken cancellationToken = default) =>
