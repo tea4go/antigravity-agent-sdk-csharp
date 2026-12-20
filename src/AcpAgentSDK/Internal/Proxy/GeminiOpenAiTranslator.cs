@@ -322,7 +322,6 @@ internal static class GeminiOpenAiTranslator
             ["prompt"] = prompt,
             ["n"] = 1,
             ["size"] = size,
-            ["response_format"] = "b64_json",
         };
     }
 
