@@ -147,7 +147,7 @@ public sealed class AcpStreamTransport : IAcpTransport
 
             // 3. 如用户指定了初始模型或模式，则在连接完成前应用
             if (!string.IsNullOrWhiteSpace(_options.Model)
-                && !string.Equals(_options.Model, snapshot.CurrentModelId, StringComparison.Ordinal))
+                && !IsModelAlreadyActive(_options.Model!, snapshot.CurrentModelId))
             {
                 await SetModelInternalAsync(endpoint, snapshot.SessionId, _options.Model!, cancellationToken)
                     .ConfigureAwait(false);
@@ -348,7 +348,7 @@ public sealed class AcpStreamTransport : IAcpTransport
             cancellationToken).ConfigureAwait(false);
 
         var snapshot = ToSessionSnapshot(sessionId, response?.Models, response?.Modes, response?.ConfigOptions, response?.Meta);
-        ApplySnapshot(snapshot, response?.Models is null && response?.ConfigOptions is not null, response?.ConfigOptions);
+        ApplySnapshot(snapshot, response?.ConfigOptions is not null, response?.ConfigOptions);
         return snapshot;
     }
 
@@ -368,7 +368,7 @@ public sealed class AcpStreamTransport : IAcpTransport
             ?? throw new ProtocolException("Agent returned null response for session/new.", AcpErrorCodes.InternalError);
 
         var snapshot = ToSessionSnapshot(response.SessionId, response.Models, response.Modes, response.ConfigOptions, response.Meta);
-        ApplySnapshot(snapshot, response.Models is null && response.ConfigOptions is not null, response.ConfigOptions);
+        ApplySnapshot(snapshot, response.ConfigOptions is not null, response.ConfigOptions);
         return snapshot;
     }
 
@@ -973,7 +973,7 @@ public sealed class AcpStreamTransport : IAcpTransport
                 cancellationToken).ConfigureAwait(false);
 
             var loadSnapshot = ToSessionSnapshot(_options.Resume!, loadResp?.Models, loadResp?.Modes, loadResp?.ConfigOptions, loadResp?.Meta);
-            ApplySnapshot(loadSnapshot, loadResp?.Models is null && loadResp?.ConfigOptions is not null, loadResp?.ConfigOptions);
+            ApplySnapshot(loadSnapshot, loadResp?.ConfigOptions is not null, loadResp?.ConfigOptions);
             return loadSnapshot;
         }
 
@@ -989,7 +989,7 @@ public sealed class AcpStreamTransport : IAcpTransport
             ?? throw new ProtocolException("Agent returned null response for session/new.", AcpErrorCodes.InternalError);
 
         var newSnapshot = ToSessionSnapshot(newResp.SessionId, newResp.Models, newResp.Modes, newResp.ConfigOptions, newResp.Meta);
-        ApplySnapshot(newSnapshot, newResp.Models is null && newResp.ConfigOptions is not null, newResp.ConfigOptions);
+        ApplySnapshot(newSnapshot, newResp.ConfigOptions is not null, newResp.ConfigOptions);
         return newSnapshot;
     }
 
@@ -998,7 +998,9 @@ public sealed class AcpStreamTransport : IAcpTransport
         lock (_stateGate)
         {
             var caps = _initResponse?.AgentCapabilities;
-            if (caps is not null && !caps.LoadSession && caps.SessionCapabilities?.Resume is not null)
+            // 优先使用无重放的 session/resume（Codex/DSH 均支持），避免大历史会话在恢复时经 stdio 重放数十 MB 旧通知；
+            // 仅支持 loadSession 的引擎（如 agy acp）继续走 session/load。
+            if (caps?.SessionCapabilities?.Resume is not null)
             {
                 return AcpAgentMethods.SessionResume;
             }
@@ -1192,6 +1194,7 @@ public sealed class AcpStreamTransport : IAcpTransport
 
         lock (_stateGate)
         {
+            _usesConfigOptionModel = true;
             _modelConfigId = configId;
             _configOptionModels = models;
             if (!string.IsNullOrEmpty(currentValue))
@@ -1199,6 +1202,20 @@ public sealed class AcpStreamTransport : IAcpTransport
                 _currentModel = currentValue;
             }
         }
+    }
+
+    private bool IsModelAlreadyActive(string requestedModel, string? snapshotCurrentModel)
+    {
+        var trimmed = requestedModel.Trim();
+        var current = CurrentModel;
+        if (string.Equals(trimmed, current, StringComparison.Ordinal)
+            || string.Equals(trimmed, snapshotCurrentModel, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return (!string.IsNullOrEmpty(current) && TryMatchModelOptionValue(current, trimmed))
+            || (!string.IsNullOrEmpty(snapshotCurrentModel) && TryMatchModelOptionValue(snapshotCurrentModel, trimmed));
     }
 
     private string ResolveConfigOptionModelValueLocked(string requestedModel)

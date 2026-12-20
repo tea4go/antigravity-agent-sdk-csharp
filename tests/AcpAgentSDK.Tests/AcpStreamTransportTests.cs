@@ -658,6 +658,122 @@ public sealed class AcpStreamTransportTests
         }
     }
 
+    [Fact]
+    public async Task CodexStyleAcp_ShouldPreferResumeOverLoad_AndSwitchModelViaConfigOption()
+    {
+        var clientToServer = new InMemoryLinePipe();
+        var serverToClient = new InMemoryLinePipe();
+        var receivedMethods = new List<string>();
+        string? setConfigId = null;
+        string? setConfigValue = null;
+
+        var options = new AcpAgentOptions
+        {
+            Resume = "codex-thread-001",
+            Cwd = Directory.GetCurrentDirectory(),
+        };
+
+        var transport = new AcpStreamTransport(serverToClient.Reader, clientToServer.Writer, options);
+        await using var client = new AcpAgentClient(transport, options);
+
+        var serverTask = Task.Run(async () =>
+        {
+            while (await clientToServer.Reader.ReadLineAsync() is { } line)
+            {
+                var req = JsonNode.Parse(line)!.AsObject();
+                var method = req["method"]?.GetValue<string>();
+                if (method is null)
+                {
+                    continue;
+                }
+
+                receivedMethods.Add(method);
+                var id = req["id"]!.DeepClone();
+
+                if (method == AcpAgentMethods.Initialize)
+                {
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject
+                    {
+                        ["protocolVersion"] = 1,
+                        ["agentCapabilities"] = new JsonObject
+                        {
+                            ["loadSession"] = true,
+                            ["sessionCapabilities"] = new JsonObject
+                            {
+                                ["resume"] = new JsonObject(),
+                                ["close"] = new JsonObject(),
+                            },
+                        },
+                    });
+                }
+                else if (method == AcpAgentMethods.SessionResume)
+                {
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject
+                    {
+                        ["models"] = new JsonObject
+                        {
+                            ["currentModelId"] = "gpt-6.3-astra[high]",
+                            ["availableModels"] = new JsonArray(),
+                        },
+                    });
+                    await WriteSessionUpdateAsync(serverToClient.Writer, "codex-thread-001", new JsonObject
+                    {
+                        ["sessionUpdate"] = "config_option_update",
+                        ["configOptions"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["id"] = "model",
+                                ["category"] = "model",
+                                ["type"] = "select",
+                                ["currentValue"] = "deepseek-chat",
+                                ["options"] = new JsonArray
+                                {
+                                    new JsonObject { ["value"] = "deepseek-chat", ["name"] = "deepseek-chat" },
+                                    new JsonObject { ["value"] = "glm-5", ["name"] = "glm-5" },
+                                },
+                            },
+                        },
+                    });
+                }
+                else if (method == AcpAgentMethods.SessionSetConfigOption)
+                {
+                    setConfigId = req["params"]?["configId"]?.GetValue<string>();
+                    setConfigValue = req["params"]?["value"]?.GetValue<string>();
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject());
+                }
+                else if (method == AcpAgentMethods.SessionClose)
+                {
+                    await WriteResultAsync(serverToClient.Writer, id, new JsonObject());
+                }
+            }
+        });
+
+        await client.ConnectAsync();
+        // 等待 config_option_update 被消费后再切换模型
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var reader = client.ReceiveMessages();
+        while (await reader.WaitToReadAsync(cts.Token))
+        {
+            if (reader.TryRead(out var msg) && msg is SystemMessage { Subtype: "config_option_update" })
+            {
+                break;
+            }
+        }
+
+        await client.SetModelAsync("glm-5");
+        await client.DisconnectAsync();
+        clientToServer.Complete();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(3));
+
+        receivedMethods.Should().Contain(AcpAgentMethods.SessionResume);
+        receivedMethods.Should().NotContain(AcpAgentMethods.SessionLoad);
+        receivedMethods.Should().Contain(AcpAgentMethods.SessionSetConfigOption);
+        receivedMethods.Should().NotContain(AcpAgentMethods.SessionSetModel);
+        setConfigId.Should().Be("model");
+        setConfigValue.Should().Be("glm-5");
+    }
+
     private sealed class FakeTerminalHandler : IAcpTerminalHandler
     {
         public Task<AcpCreateTerminalResponse> CreateTerminalAsync(AcpCreateTerminalRequest request, CancellationToken cancellationToken = default) =>

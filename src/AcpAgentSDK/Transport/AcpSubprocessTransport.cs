@@ -346,7 +346,7 @@ public sealed class AcpSubprocessTransport : IAcpTransport, IProcessWatcher, IAb
 
     private List<string> BuildArguments(string? isolatedGeminiDir, string? appDataDirName)
     {
-        var args = _options.CliArgs is { Count: > 0 }
+        var args = _options.CliArgs is not null
             ? new List<string>(_options.CliArgs)
             : new List<string> { "acp" };
 
