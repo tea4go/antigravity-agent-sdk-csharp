@@ -266,7 +266,7 @@ public sealed class GeminiToOpenAiProxyTests
             new StringContent(geminiReq, Encoding.UTF8, "application/json"));
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
-        capturedPath.Should().Be("/v1/images/generations");
+        capturedPath.Should().Be("/images/generations");
         capturedAuth.Should().Be("Bearer sk-image-key");
         capturedBody!["model"]!.GetValue<string>().Should().Be("gpt-image-1");
         capturedBody["prompt"]!.GetValue<string>().Should().Be("white rocket on navy blue");
