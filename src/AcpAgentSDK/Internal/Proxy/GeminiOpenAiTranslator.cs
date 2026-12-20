@@ -424,6 +424,8 @@ internal static class GeminiOpenAiTranslator
         ref int callSeq)
     {
         var userTexts = new List<string>();
+        var contentParts = new JsonArray();
+        var hasImage = false;
 
         foreach (var partNode in parts)
         {
@@ -443,19 +445,51 @@ internal static class GeminiOpenAiTranslator
                 continue;
             }
 
+            var inlineData = part["inlineData"] as JsonObject ?? part["inline_data"] as JsonObject;
+            if (inlineData is not null)
+            {
+                var data = GetNonEmptyString(inlineData["data"]);
+                if (data is not null)
+                {
+                    var mimeType = GetNonEmptyString(inlineData["mimeType"])
+                        ?? GetNonEmptyString(inlineData["mime_type"])
+                        ?? "image/png";
+                    contentParts.Add(new JsonObject
+                    {
+                        ["type"] = "image_url",
+                        ["image_url"] = new JsonObject
+                        {
+                            ["url"] = $"data:{mimeType};base64,{data}",
+                        },
+                    });
+                    hasImage = true;
+                }
+
+                continue;
+            }
+
             var text = GetNonEmptyString(part["text"]);
             if (text is not null)
             {
                 userTexts.Add(text);
+                contentParts.Add(new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = text,
+                });
             }
         }
 
-        if (userTexts.Count > 0)
+        if (userTexts.Count > 0 || contentParts.Count > 0)
         {
+            JsonNode content = hasImage
+                ? contentParts
+                : JsonValue.Create(string.Join("\n", userTexts))!;
+
             messages.Add(new JsonObject
             {
                 ["role"] = "user",
-                ["content"] = string.Join("\n", userTexts),
+                ["content"] = content,
             });
         }
     }

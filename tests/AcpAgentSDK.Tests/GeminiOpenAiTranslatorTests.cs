@@ -244,6 +244,74 @@ public sealed class GeminiOpenAiTranslatorTests
     }
 
     [Fact]
+    public void TranslateRequest_ShouldMapInlineDataToImageUrlContent()
+    {
+        var geminiReq = JsonNode.Parse("""
+        {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                { "text": "看这张截图" },
+                { "inlineData": { "mimeType": "image/png", "data": "QUJD" } },
+                { "text": "行内容参考截图" }
+              ]
+            }
+          ]
+        }
+        """)!.AsObject();
+
+        var oai = GeminiOpenAiTranslator.TranslateRequest(geminiReq, "deepseek-v4-flash", stream: true);
+        var messages = oai["messages"]!.AsArray();
+
+        messages.Should().HaveCount(1);
+        var content = messages[0]!["content"]!.AsArray();
+        content.Should().HaveCount(3);
+        content[0]!["type"]!.GetValue<string>().Should().Be("text");
+        content[0]!["text"]!.GetValue<string>().Should().Be("看这张截图");
+        content[1]!["type"]!.GetValue<string>().Should().Be("image_url");
+        content[1]!["image_url"]!["url"]!.GetValue<string>().Should().Be("data:image/png;base64,QUJD");
+        content[2]!["type"]!.GetValue<string>().Should().Be("text");
+        content[2]!["text"]!.GetValue<string>().Should().Be("行内容参考截图");
+    }
+
+    [Fact]
+    public void TranslateRequest_ShouldMapInlineDataOnlyTurnAndMixedWithToolResponse()
+    {
+        var geminiReq = JsonNode.Parse("""
+        {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                { "inline_data": { "mime_type": "image/jpeg", "data": "REVG" } }
+              ]
+            },
+            {
+              "role": "user",
+              "parts": [
+                { "functionResponse": { "name": "shot", "response": { "output": "ok" } } },
+                { "text": "继续" }
+              ]
+            }
+          ]
+        }
+        """)!.AsObject();
+
+        var oai = GeminiOpenAiTranslator.TranslateRequest(geminiReq, "deepseek-v4-flash", stream: true);
+        var messages = oai["messages"]!.AsArray();
+
+        messages.Should().HaveCount(3);
+        var imgContent = messages[0]!["content"]!.AsArray();
+        imgContent.Should().HaveCount(1);
+        imgContent[0]!["image_url"]!["url"]!.GetValue<string>().Should().Be("data:image/jpeg;base64,REVG");
+
+        messages[1]!["role"]!.GetValue<string>().Should().Be("tool");
+        messages[2]!["role"]!.GetValue<string>().Should().Be("user");
+        messages[2]!["content"]!.GetValue<string>().Should().Be("继续");
+    }
+
+    [Fact]
     public void StreamConverter_ShouldTranslateReasoningTextUsageAndMultiChunkToolCalls()
     {
         var converter = GeminiOpenAiTranslator.CreateStreamConverter();
