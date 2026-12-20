@@ -254,7 +254,12 @@ internal static class GeminiOpenAiTranslator
             trimmed = trimmed[..^"/anthropic".Length].TrimEnd('/');
         }
 
-        return trimmed + "/images/generations";
+        if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed + "/images/generations";
+        }
+
+        return trimmed + "/v1/images/generations";
     }
 
     /// <summary>判断是否为 Gemini 生图请求（generationConfig.responseModalities 含 IMAGE，或路径模型名含 image/imagen）。</summary>
