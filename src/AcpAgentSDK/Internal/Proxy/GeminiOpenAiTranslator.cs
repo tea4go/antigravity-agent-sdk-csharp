@@ -235,6 +235,143 @@ internal static class GeminiOpenAiTranslator
         return trimmed + "/v1/chat/completions";
     }
 
+    /// <summary>规范化上游 OpenAI Images Generations 完整 URL（兼容带末尾 /anthropic、/v1 或 /chat/completions 的根地址）。</summary>
+    public static string ResolveImagesGenerationsUrl(string baseUrl)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (trimmed.EndsWith("/images/generations", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed[..^"/chat/completions".Length] + "/images/generations";
+        }
+
+        if (trimmed.EndsWith("/anthropic", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^"/anthropic".Length].TrimEnd('/');
+        }
+
+        if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed + "/images/generations";
+        }
+
+        return trimmed + "/v1/images/generations";
+    }
+
+    /// <summary>判断是否为 Gemini 生图请求（generationConfig.responseModalities 含 IMAGE，或路径模型名含 image/imagen）。</summary>
+    public static bool IsImageGenerationRequest(JsonObject geminiRequest, string pathModel)
+    {
+        var genConfig = geminiRequest["generationConfig"] as JsonObject
+            ?? geminiRequest["generation_config"] as JsonObject;
+        var modalities = genConfig?["responseModalities"] as JsonArray
+            ?? genConfig?["response_modalities"] as JsonArray;
+        if (modalities is not null)
+        {
+            foreach (var item in modalities)
+            {
+                if (item is JsonValue val
+                    && val.TryGetValue<string>(out var modality)
+                    && string.Equals(modality, "IMAGE", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(pathModel)
+            && (pathModel.Contains("image", StringComparison.OrdinalIgnoreCase)
+                || pathModel.Contains("imagen", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>将 Gemini 生图请求转换为 OpenAI <c>/v1/images/generations</c> 请求体。</summary>
+    public static JsonObject TranslateImageGenerationRequest(JsonObject geminiRequest, string imageModel)
+    {
+        var promptParts = new List<string>();
+        if (geminiRequest["contents"] is JsonArray contents)
+        {
+            foreach (var itemNode in contents)
+            {
+                if (itemNode is not JsonObject item || item["parts"] is not JsonArray parts)
+                {
+                    continue;
+                }
+
+                foreach (var partNode in parts)
+                {
+                    if (partNode is JsonObject part
+                        && GetNonEmptyString(part["text"]) is { } text)
+                    {
+                        promptParts.Add(text);
+                    }
+                }
+            }
+        }
+
+        var prompt = string.Join("\n", promptParts).Trim();
+        var genConfig = geminiRequest["generationConfig"] as JsonObject
+            ?? geminiRequest["generation_config"] as JsonObject;
+        var imageConfig = genConfig?["imageConfig"] as JsonObject
+            ?? genConfig?["image_config"] as JsonObject;
+        var aspectRatio = GetNonEmptyString(imageConfig?["aspectRatio"])
+            ?? GetNonEmptyString(imageConfig?["aspect_ratio"]);
+
+        var size = MapAspectRatioToOpenAiSize(aspectRatio);
+
+        return new JsonObject
+        {
+            ["model"] = imageModel,
+            ["prompt"] = prompt,
+            ["n"] = 1,
+            ["size"] = size,
+            ["response_format"] = "b64_json",
+        };
+    }
+
+    /// <summary>将 base64 图像数据封装为 Gemini <c>generateContent</c> 的 <c>inlineData</c> 响应体。</summary>
+    public static JsonObject BuildGeminiImageResponse(string base64Data, string mimeType = "image/png")
+    {
+        return new JsonObject
+        {
+            ["candidates"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["content"] = new JsonObject
+                    {
+                        ["role"] = "model",
+                        ["parts"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["inlineData"] = new JsonObject
+                                {
+                                    ["mimeType"] = string.IsNullOrWhiteSpace(mimeType) ? "image/png" : mimeType,
+                                    ["data"] = base64Data,
+                                },
+                            },
+                        },
+                    },
+                    ["index"] = 0,
+                    ["finishReason"] = "STOP",
+                },
+            },
+        };
+    }
+
+    private static string MapAspectRatioToOpenAiSize(string? aspectRatio)
+    {
+        return aspectRatio?.Trim() switch
+        {
+            "16:9" or "4:3" or "3:2" or "21:9" => "1536x1024",
+            "9:16" or "3:4" or "2:3" => "1024x1536",
+            _ => "1024x1024",
+        };
+    }
+
     /// <summary>创建一次流式响应转换状态机，用于按块转换 OpenAI SSE 到 Gemini SSE。</summary>
     public static OpenAiStreamToGeminiConverter CreateStreamConverter() => new();
 

@@ -14,6 +14,8 @@ internal sealed class GeminiToOpenAiProxy : IAsyncDisposable
 {
     private readonly OpenAiProxyOptions _options;
     private readonly string _upstreamUrl;
+    private readonly string _imageUpstreamUrl;
+    private readonly string _imageApiKey;
     private readonly HttpClient _httpClient;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
@@ -29,6 +31,9 @@ internal sealed class GeminiToOpenAiProxy : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
         _upstreamUrl = GeminiOpenAiTranslator.ResolveChatCompletionsUrl(options.BaseUrl);
+        _imageUpstreamUrl = GeminiOpenAiTranslator.ResolveImagesGenerationsUrl(
+            string.IsNullOrWhiteSpace(options.ImageBaseUrl) ? options.BaseUrl : options.ImageBaseUrl!);
+        _imageApiKey = string.IsNullOrWhiteSpace(options.ImageApiKey) ? options.ApiKey : options.ImageApiKey!;
 
         // 本地转发代理请求第三方 OpenAI 上游时直连，避免被注入给 agy 子进程的代理误拦截。
         var handler = new HttpClientHandler
@@ -250,6 +255,14 @@ internal sealed class GeminiToOpenAiProxy : IAsyncDisposable
 
         var isStreaming = GeminiOpenAiTranslator.IsStreamingRequest(request.Path, request.Query);
         var pathModel = GeminiOpenAiTranslator.ExtractModelFromPath(request.Path);
+
+        if (GeminiOpenAiTranslator.IsImageGenerationRequest(geminiBody, pathModel))
+        {
+            await HandleImageGenerationAsync(geminiBody, isStreaming, responseStream, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
         var targetModel = !string.IsNullOrWhiteSpace(_options.Model) ? _options.Model! : pathModel;
 
         var openAiRequestJson = GeminiOpenAiTranslator.TranslateRequest(geminiBody, targetModel, isStreaming);
@@ -328,6 +341,176 @@ internal sealed class GeminiToOpenAiProxy : IAsyncDisposable
                     cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    private async Task HandleImageGenerationAsync(
+        JsonObject geminiBody,
+        bool isStreaming,
+        Stream responseStream,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(_options.ImageModel))
+        {
+            await ProxyHttpResponse.WriteErrorAsync(
+                responseStream,
+                HttpStatusCode.BadRequest,
+                "Image generation is not supported by the current model configuration (OpenAiProxy.ImageModel is not set).",
+                cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var imageReqJson = GeminiOpenAiTranslator.TranslateImageGenerationRequest(geminiBody, _options.ImageModel!);
+        using var upstreamReq = new HttpRequestMessage(HttpMethod.Post, _imageUpstreamUrl)
+        {
+            Content = new StringContent(imageReqJson.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        upstreamReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _imageApiKey);
+
+        HttpResponseMessage upstreamResp;
+        try
+        {
+            upstreamResp = await _httpClient.SendAsync(
+                upstreamReq,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            await ProxyHttpResponse.WriteErrorAsync(
+                responseStream,
+                HttpStatusCode.BadGateway,
+                $"Failed to reach OpenAI image upstream '{_imageUpstreamUrl}': {ex.Message}",
+                cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        using (upstreamResp)
+        {
+            var raw = await upstreamResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (!upstreamResp.IsSuccessStatusCode)
+            {
+                var message = ExtractUpstreamErrorMessage(raw, upstreamResp.StatusCode);
+                await ProxyHttpResponse.WriteErrorAsync(
+                    responseStream,
+                    upstreamResp.StatusCode,
+                    message,
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            JsonObject imageRespObj;
+            try
+            {
+                imageRespObj = JsonNode.Parse(raw) as JsonObject
+                    ?? throw new JsonException("Upstream image response is not a JSON object.");
+            }
+            catch (Exception ex)
+            {
+                await ProxyHttpResponse.WriteErrorAsync(
+                    responseStream,
+                    HttpStatusCode.BadGateway,
+                    $"Invalid JSON from OpenAI image upstream: {ex.Message}",
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var firstItem = imageRespObj["data"] is JsonArray dataArr && dataArr.Count > 0
+                ? dataArr[0] as JsonObject
+                : null;
+            if (firstItem is null)
+            {
+                await ProxyHttpResponse.WriteErrorAsync(
+                    responseStream,
+                    HttpStatusCode.BadGateway,
+                    "OpenAI image upstream returned empty data array.",
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var base64 = GeminiOpenAiTranslator.GetNonEmptyString(firstItem["b64_json"]);
+            var mimeType = ResolveImageMimeType(GeminiOpenAiTranslator.GetNonEmptyString(imageRespObj["output_format"]));
+
+            if (base64 is null)
+            {
+                var imageUrl = GeminiOpenAiTranslator.GetNonEmptyString(firstItem["url"]);
+                if (imageUrl is null)
+                {
+                    await ProxyHttpResponse.WriteErrorAsync(
+                        responseStream,
+                        HttpStatusCode.BadGateway,
+                        "OpenAI image upstream returned neither b64_json nor url.",
+                        cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                try
+                {
+                    using var dlResp = await _httpClient.GetAsync(imageUrl, cancellationToken).ConfigureAwait(false);
+                    if (!dlResp.IsSuccessStatusCode)
+                    {
+                        await ProxyHttpResponse.WriteErrorAsync(
+                            responseStream,
+                            HttpStatusCode.BadGateway,
+                            $"Failed to download generated image from '{imageUrl}': HTTP {(int)dlResp.StatusCode}.",
+                            cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+
+                    var bytes = await dlResp.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+                    base64 = Convert.ToBase64String(bytes);
+                    if (dlResp.Content.Headers.ContentType?.MediaType is { Length: > 0 } contentType
+                        && contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mimeType = contentType;
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+
+                    await ProxyHttpResponse.WriteErrorAsync(
+                        responseStream,
+                        HttpStatusCode.BadGateway,
+                        $"Failed to download generated image from '{imageUrl}': {ex.Message}",
+                        cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            var geminiResp = GeminiOpenAiTranslator.BuildGeminiImageResponse(base64, mimeType);
+            if (isStreaming)
+            {
+                await ProxyHttpResponse.StartSseAsync(responseStream, cancellationToken).ConfigureAwait(false);
+                await ProxyHttpResponse.WriteSseDataAsync(responseStream, geminiResp, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await ProxyHttpResponse.WriteJsonAsync(
+                    responseStream,
+                    HttpStatusCode.OK,
+                    geminiResp,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static string ResolveImageMimeType(string? outputFormat)
+    {
+        return outputFormat?.Trim().ToLowerInvariant() switch
+        {
+            "jpeg" or "jpg" => "image/jpeg",
+            "webp" => "image/webp",
+            _ => "image/png",
+        };
     }
 
     private static async Task StreamOpenAiToGeminiAsync(

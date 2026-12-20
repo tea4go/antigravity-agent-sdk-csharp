@@ -179,6 +179,164 @@ public sealed class GeminiToOpenAiProxyTests
         notFoundResp.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
+    public async Task Proxy_ShouldFailFastWhenImageModelNotConfigured()
+    {
+        var upstreamCalled = false;
+        await using var upstream = new MockOpenAiServer(async (_, stream, ct) =>
+        {
+            upstreamCalled = true;
+            await ProxyHttpResponse.WriteJsonAsync(stream, HttpStatusCode.OK, new JsonObject(), ct);
+        });
+        upstream.Start();
+
+        await using var proxy = new GeminiToOpenAiProxy(new OpenAiProxyOptions
+        {
+            BaseUrl = upstream.BaseUrl,
+            ApiKey = "sk-proxy-test",
+            Model = "deepseek-v4-flash",
+        });
+        proxy.Start();
+
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var geminiReq = """
+        {
+          "contents": [{ "role": "user", "parts": [{ "text": "draw a rocket" }] }],
+          "generationConfig": { "responseModalities": ["IMAGE"] }
+        }
+        """;
+        using var resp = await http.PostAsync(
+            $"{proxy.BaseUrl}/v1beta/models/gemini-2.5-flash-image:generateContent",
+            new StringContent(geminiReq, Encoding.UTF8, "application/json"));
+
+        resp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        upstreamCalled.Should().BeFalse();
+        var body = await resp.Content.ReadAsStringAsync();
+        body.Should().Contain("Image generation is not supported");
+    }
+
+    [Fact]
+    public async Task Proxy_ShouldRouteImageGenerationToImagesEndpointAndReturnInlineData()
+    {
+        string? capturedPath = null;
+        string? capturedAuth = null;
+        JsonObject? capturedBody = null;
+        var expectedB64 = Convert.ToBase64String(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+
+        await using var imageUpstream = new MockOpenAiServer(async (req, stream, ct) =>
+        {
+            capturedPath = req.Path;
+            capturedAuth = req.GetHeader("Authorization");
+            capturedBody = JsonNode.Parse(Encoding.UTF8.GetString(req.Body))!.AsObject();
+
+            var json = new JsonObject
+            {
+                ["data"] = new JsonArray
+                {
+                    new JsonObject { ["b64_json"] = expectedB64 },
+                },
+            };
+            await ProxyHttpResponse.WriteJsonAsync(stream, HttpStatusCode.OK, json, ct);
+        });
+        imageUpstream.Start();
+
+        await using var proxy = new GeminiToOpenAiProxy(new OpenAiProxyOptions
+        {
+            BaseUrl = "http://127.0.0.1:1",
+            ApiKey = "sk-chat-key",
+            Model = "deepseek-v4-flash",
+            ImageBaseUrl = imageUpstream.BaseUrl,
+            ImageApiKey = "sk-image-key",
+            ImageModel = "gpt-image-1",
+        });
+        proxy.Start();
+
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var geminiReq = """
+        {
+          "contents": [{ "role": "user", "parts": [{ "text": "white rocket on navy blue" }] }],
+          "generationConfig": {
+            "responseModalities": ["IMAGE"],
+            "imageConfig": { "aspectRatio": "16:9" }
+          }
+        }
+        """;
+        using var resp = await http.PostAsync(
+            $"{proxy.BaseUrl}/v1beta/models/gemini-2.5-flash-image:generateContent",
+            new StringContent(geminiReq, Encoding.UTF8, "application/json"));
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        capturedPath.Should().Be("/v1/images/generations");
+        capturedAuth.Should().Be("Bearer sk-image-key");
+        capturedBody!["model"]!.GetValue<string>().Should().Be("gpt-image-1");
+        capturedBody["prompt"]!.GetValue<string>().Should().Be("white rocket on navy blue");
+        capturedBody["size"]!.GetValue<string>().Should().Be("1536x1024");
+
+        var geminiResp = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!.AsObject();
+        var inlineData = geminiResp["candidates"]![0]!["content"]!["parts"]![0]!["inlineData"]!.AsObject();
+        inlineData["mimeType"]!.GetValue<string>().Should().Be("image/png");
+        inlineData["data"]!.GetValue<string>().Should().Be(expectedB64);
+    }
+
+    [Fact]
+    public async Task Proxy_ShouldDownloadImageUrlFallbackAndReturnInlineData()
+    {
+        var imageBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 };
+        var expectedB64 = Convert.ToBase64String(imageBytes);
+
+        MockOpenAiServer? server = null;
+        server = new MockOpenAiServer(async (req, stream, ct) =>
+        {
+            if (req.Path == "/generated.jpg")
+            {
+                var head = "HTTP/1.1 200 OK\r\n" +
+                           "Content-Type: image/jpeg\r\n" +
+                           $"Content-Length: {imageBytes.Length}\r\n" +
+                           "Connection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct);
+                await stream.WriteAsync(imageBytes, ct);
+                return;
+            }
+
+            var json = new JsonObject
+            {
+                ["data"] = new JsonArray
+                {
+                    new JsonObject { ["url"] = $"{server!.BaseUrl}/generated.jpg" },
+                },
+            };
+            await ProxyHttpResponse.WriteJsonAsync(stream, HttpStatusCode.OK, json, ct);
+        });
+        await using (server)
+        {
+            server.Start();
+
+            await using var proxy = new GeminiToOpenAiProxy(new OpenAiProxyOptions
+            {
+                BaseUrl = server.BaseUrl,
+                ApiKey = "sk-proxy-test",
+                ImageModel = "dall-e-3",
+            });
+            proxy.Start();
+
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+            var geminiReq = """
+            {
+              "contents": [{ "role": "user", "parts": [{ "text": "test badge" }] }]
+            }
+            """;
+            using var resp = await http.PostAsync(
+                $"{proxy.BaseUrl}/v1beta/models/gemini-2.5-flash-image:generateContent",
+                new StringContent(geminiReq, Encoding.UTF8, "application/json"));
+
+            resp.StatusCode.Should().Be(HttpStatusCode.OK);
+            var geminiResp = JsonNode.Parse(await resp.Content.ReadAsStringAsync())!.AsObject();
+            var inlineData = geminiResp["candidates"]![0]!["content"]!["parts"]![0]!["inlineData"]!.AsObject();
+            inlineData["mimeType"]!.GetValue<string>().Should().Be("image/jpeg");
+            inlineData["data"]!.GetValue<string>().Should().Be(expectedB64);
+        }
+    }
+
     private sealed class MockOpenAiServer : IAsyncDisposable
     {
         private readonly Func<ProxyHttpRequest, Stream, CancellationToken, Task> _handler;

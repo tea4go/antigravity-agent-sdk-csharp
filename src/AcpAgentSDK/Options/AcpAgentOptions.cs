@@ -172,6 +172,15 @@ public sealed class OpenAiProxyOptions
     /// <summary>上游目标模型 ID（如 <c>deepseek-v4-flash</c>）；为空时沿用请求路径中的模型名。</summary>
     public string? Model { get; init; }
 
+    /// <summary>可选：生图目标模型 ID（如 <c>gpt-image-1</c>、<c>dall-e-3</c>）；为空时遇到生图请求直接快速返回不支持错误。</summary>
+    public string? ImageModel { get; init; }
+
+    /// <summary>可选：独立生图上游根地址；为空时复用 <see cref="BaseUrl"/>。</summary>
+    public string? ImageBaseUrl { get; init; }
+
+    /// <summary>可选：独立生图上游 API Key；为空时复用 <see cref="ApiKey"/>。</summary>
+    public string? ImageApiKey { get; init; }
+
     /// <summary>
     /// 可选：注入给 ACP 子进程的 HTTP/HTTPS 代理地址（用于 <c>agy</c> 访问 Google 域名）；
     /// 未填时自动回退到环境变量或系统代理。本地转发代理请求 OpenAI 上游时始终直连（不走该代理）。
@@ -218,6 +227,13 @@ public sealed class OpenAiProxyOptions
             throw new ArgumentException($"OpenAiProxy.BaseUrl must be an absolute HTTP/HTTPS URI: '{BaseUrl}'.", nameof(BaseUrl));
         }
 
+        if (!string.IsNullOrWhiteSpace(ImageBaseUrl)
+            && (!Uri.TryCreate(ImageBaseUrl.Trim(), UriKind.Absolute, out var imageUri)
+                || (imageUri.Scheme != Uri.UriSchemeHttp && imageUri.Scheme != Uri.UriSchemeHttps)))
+        {
+            throw new ArgumentException($"OpenAiProxy.ImageBaseUrl must be an absolute HTTP/HTTPS URI: '{ImageBaseUrl}'.", nameof(ImageBaseUrl));
+        }
+
         if (string.IsNullOrWhiteSpace(AppDataDirName)
             || Path.IsPathRooted(AppDataDirName)
             || AppDataDirName.Contains('/')
@@ -240,6 +256,9 @@ public sealed class OpenAiProxyOptions
         BaseUrl = BaseUrl,
         ApiKey = ApiKey,
         Model = Model,
+        ImageModel = ImageModel,
+        ImageBaseUrl = ImageBaseUrl,
+        ImageApiKey = ImageApiKey,
         ChildHttpProxy = ChildHttpProxy,
         IsolatedGeminiDir = IsolatedGeminiDir,
         AppDataDirName = AppDataDirName,
