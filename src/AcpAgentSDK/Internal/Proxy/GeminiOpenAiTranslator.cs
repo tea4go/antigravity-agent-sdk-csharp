@@ -340,6 +340,7 @@ internal static class GeminiOpenAiTranslator
     {
         var texts = new List<string>();
         var toolCalls = new JsonArray();
+        var toolResponses = new List<JsonObject>();
 
         foreach (var partNode in parts)
         {
@@ -351,6 +352,13 @@ internal static class GeminiOpenAiTranslator
             // 跳过历史思考内容，避免作为普通助手正文回传给 OpenAI 上游。
             if (IsThoughtPart(part))
             {
+                continue;
+            }
+
+            // agy 会把 functionResponse 放在 role=model 的轮次里，必须转成 tool 消息，否则模型看不到工具输出。
+            if (part["functionResponse"] is JsonObject fr)
+            {
+                toolResponses.Add(fr);
                 continue;
             }
 
@@ -387,23 +395,26 @@ internal static class GeminiOpenAiTranslator
             }
         }
 
-        if (texts.Count == 0 && toolCalls.Count == 0)
+        if (texts.Count > 0 || toolCalls.Count > 0)
         {
-            return;
+            var msg = new JsonObject
+            {
+                ["role"] = "assistant",
+                ["content"] = texts.Count > 0 ? string.Join("\n", texts) : null,
+            };
+
+            if (toolCalls.Count > 0)
+            {
+                msg["tool_calls"] = toolCalls;
+            }
+
+            messages.Add(msg);
         }
 
-        var msg = new JsonObject
+        foreach (var fr in toolResponses)
         {
-            ["role"] = "assistant",
-            ["content"] = texts.Count > 0 ? string.Join("\n", texts) : null,
-        };
-
-        if (toolCalls.Count > 0)
-        {
-            msg["tool_calls"] = toolCalls;
+            AppendToolMessage(fr, messages, pendingToolCalls, ref callSeq);
         }
-
-        messages.Add(msg);
     }
 
     private static void AppendUserAndToolMessages(
@@ -428,23 +439,7 @@ internal static class GeminiOpenAiTranslator
 
             if (part["functionResponse"] is JsonObject fr)
             {
-                var name = GetNonEmptyString(fr["name"]) ?? "unknown";
-                var explicitId = GetNonEmptyString(fr["id"]);
-                var callId = ResolveToolCallId(explicitId, name, pendingToolCalls, ref callSeq);
-
-                var responseNode = fr["response"];
-                var contentText = responseNode is null
-                    ? "{}"
-                    : responseNode is JsonValue rv && rv.TryGetValue<string>(out var s)
-                        ? s
-                        : responseNode.ToJsonString();
-
-                messages.Add(new JsonObject
-                {
-                    ["role"] = "tool",
-                    ["tool_call_id"] = callId,
-                    ["content"] = contentText,
-                });
+                AppendToolMessage(fr, messages, pendingToolCalls, ref callSeq);
                 continue;
             }
 
@@ -463,6 +458,31 @@ internal static class GeminiOpenAiTranslator
                 ["content"] = string.Join("\n", userTexts),
             });
         }
+    }
+
+    private static void AppendToolMessage(
+        JsonObject fr,
+        JsonArray messages,
+        List<(string Id, string Name)> pendingToolCalls,
+        ref int callSeq)
+    {
+        var name = GetNonEmptyString(fr["name"]) ?? "unknown";
+        var explicitId = GetNonEmptyString(fr["id"]);
+        var callId = ResolveToolCallId(explicitId, name, pendingToolCalls, ref callSeq);
+
+        var responseNode = fr["response"];
+        var contentText = responseNode is null
+            ? "{}"
+            : responseNode is JsonValue rv && rv.TryGetValue<string>(out var s)
+                ? s
+                : responseNode.ToJsonString();
+
+        messages.Add(new JsonObject
+        {
+            ["role"] = "tool",
+            ["tool_call_id"] = callId,
+            ["content"] = contentText,
+        });
     }
 
     private static string ResolveToolCallId(

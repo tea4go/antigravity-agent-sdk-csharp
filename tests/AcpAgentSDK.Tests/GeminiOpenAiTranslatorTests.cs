@@ -157,6 +157,93 @@ public sealed class GeminiOpenAiTranslatorTests
     }
 
     [Fact]
+    public void TranslateRequest_ShouldMapFunctionResponseInModelRoleTurnToToolMessage()
+    {
+        // agy 实际请求结构：functionResponse 位于 role=model 的轮次里
+        var geminiReq = JsonNode.Parse("""
+        {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [{ "text": "请读取 hi.txt 并告诉我内容。" }]
+            },
+            {
+              "role": "model",
+              "parts": [
+                {
+                  "functionCall": {
+                    "id": "612832aa-ef8a-4b37-b13c-3307e2e0b5fd",
+                    "name": "read_file",
+                    "args": { "Path": "hi.txt" }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "model",
+              "parts": [
+                {
+                  "functionResponse": {
+                    "id": "612832aa-ef8a-4b37-b13c-3307e2e0b5fd",
+                    "name": "read_file",
+                    "response": { "output": "hello from hi.txt" }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+        """)!.AsObject();
+
+        var oai = GeminiOpenAiTranslator.TranslateRequest(geminiReq, "deepseek-v4-flash", stream: true);
+        var messages = oai["messages"]!.AsArray();
+
+        messages.Should().HaveCount(3);
+        messages[0]!["role"]!.GetValue<string>().Should().Be("user");
+
+        var assistant = messages[1]!.AsObject();
+        assistant["role"]!.GetValue<string>().Should().Be("assistant");
+        var toolCalls = assistant["tool_calls"]!.AsArray();
+        toolCalls.Should().HaveCount(1);
+        toolCalls[0]!["id"]!.GetValue<string>().Should().Be("612832aa-ef8a-4b37-b13c-3307e2e0b5fd");
+
+        messages[2]!["role"]!.GetValue<string>().Should().Be("tool");
+        messages[2]!["tool_call_id"]!.GetValue<string>().Should().Be("612832aa-ef8a-4b37-b13c-3307e2e0b5fd");
+        messages[2]!["content"]!.GetValue<string>().Should().Contain("hello from hi.txt");
+    }
+
+    [Fact]
+    public void TranslateRequest_ShouldOrderAssistantBeforeToolMessagesInMixedModelTurn()
+    {
+        var geminiReq = JsonNode.Parse("""
+        {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [{ "text": "run it" }]
+            },
+            {
+              "role": "model",
+              "parts": [
+                { "text": "running" },
+                { "functionResponse": { "name": "run", "response": { "output": "ok" } } }
+              ]
+            }
+          ]
+        }
+        """)!.AsObject();
+
+        var oai = GeminiOpenAiTranslator.TranslateRequest(geminiReq, "deepseek-v4-flash", stream: true);
+        var messages = oai["messages"]!.AsArray();
+
+        messages.Should().HaveCount(3);
+        messages[1]!["role"]!.GetValue<string>().Should().Be("assistant");
+        messages[1]!["content"]!.GetValue<string>().Should().Be("running");
+        messages[2]!["role"]!.GetValue<string>().Should().Be("tool");
+        messages[2]!["content"]!.GetValue<string>().Should().Contain("ok");
+    }
+
+    [Fact]
     public void StreamConverter_ShouldTranslateReasoningTextUsageAndMultiChunkToolCalls()
     {
         var converter = GeminiOpenAiTranslator.CreateStreamConverter();
